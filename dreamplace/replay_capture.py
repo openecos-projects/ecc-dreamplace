@@ -1,5 +1,6 @@
 """Optional placement sampling; independent of plotting and of the ECC Python package."""
 
+import itertools
 import json
 import logging
 import os
@@ -7,6 +8,36 @@ import time
 from pathlib import Path
 
 import numpy as np
+
+
+_aux_sequence = itertools.count()
+
+
+def _sanitize_metrics(summary):
+    metrics = {}
+    for key, value in (summary or {}).items():
+        if isinstance(value, np.bool_):
+            value = bool(value)
+        elif isinstance(value, np.integer):
+            value = int(value)
+        elif isinstance(value, np.floating):
+            value = float(value)
+        if isinstance(value, (str, bool, int)) or (
+            isinstance(value, float) and np.isfinite(value)
+        ):
+            metrics[key] = value
+    return metrics
+
+
+def _write_aux_frame(directory, prefix, stamp, frame):
+    path = Path(directory) / f"{prefix}-{stamp}-{next(_aux_sequence)}.json"
+    temporary = path.with_suffix(".tmp")
+    try:
+        temporary.write_text(json.dumps(frame, allow_nan=False), encoding="utf-8")
+        temporary.replace(path)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 class PlacementReplayCapture:
@@ -115,20 +146,22 @@ def due(params, iteration):
 def capture_native_backend(raw_db, phase, metrics=None):
     """Capture accepted native master/topology transactions without virtual positions."""
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
-    if not directory:
+    start = os.environ.get("ECC_REPLAY_START_NS")
+    if not directory or not start:
+        return
+    try:
+        start_ns = int(start)
+    except ValueError:
         return
     try:
         stamp = time.monotonic_ns()
         module = raw_db.module
         api = getattr(module, "ecc", module)
         objects = json.loads(api.replay_geometry())
-        frame = {"sequence": stamp, "elapsed_ns": stamp - int(os.environ["ECC_REPLAY_START_NS"]),
+        frame = {"sequence": stamp, "elapsed_ns": stamp - start_ns,
                  "phase": phase, "subflow": "native commit", "state_domain": "native_committed",
-                 "objects": objects, "metrics": metrics or {}}
-        path = Path(directory) / f"dp-native-{stamp}.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(frame, allow_nan=False))
-        temporary.replace(path)
+                 "objects": objects, "metrics": _sanitize_metrics(metrics)}
+        _write_aux_frame(directory, "dp-native", stamp, frame)
     except Exception:
         logging.exception("Native optimization Replay capture failed")
         try:
@@ -144,19 +177,14 @@ def capture_decision(params, phase, summary):
         return
     try:
         stamp = time.monotonic_ns()
-        scalar = {key: value for key, value in summary.items()
-                  if isinstance(value, (str, bool, int, float))
-                  and (not isinstance(value, float) or np.isfinite(value))}
-        rounds = summary.get("rounds")
+        scalar = _sanitize_metrics(summary)
+        rounds = (summary or {}).get("rounds")
         if isinstance(rounds, (list, tuple)):
             scalar["evaluated_rounds"] = len(rounds)
         frame = {"sequence": stamp, "elapsed_ns": stamp - recorder.start_ns,
                  "phase": phase, "subflow": "optimization decisions", "scope": "patch",
                  "state_domain": "analysis_state", "objects": {}, "metrics": scalar}
-        path = recorder.directory / f"decision-{stamp}.json"
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(frame, allow_nan=False))
-        temporary.replace(path)
+        _write_aux_frame(recorder.directory, "decision", stamp, frame)
     except Exception:
         logging.exception("Replay decision capture failed")
         try:

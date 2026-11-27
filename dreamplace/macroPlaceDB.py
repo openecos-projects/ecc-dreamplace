@@ -6294,19 +6294,22 @@ row height = %g, site width = %g
             ),
         )
         recorder = getattr(params, "_replay_capture", None)
-        if recorder is not None:
-            recorder.sample(params, self, np.concatenate((self.node_x, self.node_y)), "native_writeback", committed=True)
-        if (
+        will_refresh = (
             getattr(params, "place_io_engine", "ieda") == "ecc"
             and getattr(self.rawdb, "timing_enabled", False)
             and isinstance(sizing_result, dict)
             and bool(sizing_result.get("ok"))
             and int(sizing_result.get("accepted_count", 0) or 0) > 0
-        ):
+        )
+        if will_refresh:
+            # Refresh captures committed native DBU geometry. The current pydb
+            # still has the old masters until refresh rebuilds it.
             self.refresh_from_ecc_backend(
                 refresh_mode="full_rebuild",
                 rebuild_mode="full_rebuild",
             )
+        elif recorder is not None:
+            recorder.sample(params, self, np.concatenate((self.node_x, self.node_y)), "native_writeback", committed=True)
         # update raw database
         # place_io.PlaceIOFunction.apply(self.rawdb, node_x, node_y)
 

@@ -258,10 +258,11 @@ class PlaceDataCollection(object):
     """
 
     def _initialize_buffering_database_handles(self, placedb):
-        pydb = getattr(placedb, "pydb", None)
-        self.pydb = pydb
-        self.buffering_metadata = pydb if pydb is not None else placedb
-        self.dbu = int(getattr(placedb, "dbu", getattr(pydb, "dbu", 1000)) or 1000)
+        from dreamplace.macroPlaceDB import MacroPlaceDB
+
+        self.buffering_metadata = MacroPlaceDB.buffering_metadata(placedb)
+        self.pydb = self.buffering_metadata if self.buffering_metadata is not placedb else None
+        self.dbu = int(getattr(placedb, "dbu", getattr(self.buffering_metadata, "dbu", 1000)) or 1000)
         self.buffer_main_type_index = int(getattr(placedb, "buffer_main_type_index", -1))
         self.buffer_main_type_status = str(getattr(placedb, "buffer_main_type_status", "unsupported"))
         if self.buffering_metadata is not None:

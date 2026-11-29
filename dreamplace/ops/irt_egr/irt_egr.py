@@ -4,17 +4,8 @@
 # @date   Jan 2020
 #
 
-import os
-import stat
-import sys
-import logging
-import torch
-from torch.autograd import Function
-from torch import nn
-import pdb
 import numpy as np
-
-logger = logging.getLogger(__name__)
+import torch
 
 
 class IRT_eGR(object):
@@ -31,8 +22,7 @@ class IRT_eGR(object):
         num_nodes = pos.numel() // 2
         node_x = pos_cpu[: self.placedb.num_movable_nodes]
         node_y = pos_cpu[
-            self.placedb.num_nodes : self.placedb.num_nodes
-            + self.placedb.num_movable_nodes
+            num_nodes : num_nodes + self.placedb.num_movable_nodes
         ]
         if self.params.cell_padding_x >= 0:
             node_x += self.params.cell_padding_x
@@ -50,22 +40,5 @@ class IRT_eGR(object):
 
         # update raw database
         self.placedb.write_placement_back(node_x, node_y)
-        utilization_map_py = self.placedb.pydb.getCongestionMap("max", stage, resolve_congestion)
-        utilization_map_np = np.array(utilization_map_py, dtype=np.float32)
-        utilization_map = torch.from_numpy(utilization_map_np).to(pos.device).T
-        utilization_map = utilization_map.contiguous()
-        # congestion_map = torch.zeros(
-        #     (
-        #         self.placedb.num_routing_grids_x,
-        #         self.placedb.num_routing_grids_y,
-        #         self.placedb.num_routing_layers,
-        #     ),
-        #     dtype=pos.dtype,
-        # )
-
-        # utilization_map = (
-        #     utilization_map + 1
-        # )
-
-
-        return utilization_map
+        congestion = self.placedb.irt_egr_congestion("max", stage, resolve_congestion)
+        return torch.from_numpy(np.asarray(congestion, dtype=np.float32)).to(pos.device).T.contiguous()

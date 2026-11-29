@@ -177,7 +177,7 @@ class PlacementEngine:
     def _prepare_ieda_data_manager_for_sta(self, data_manager):
         if (
             not self.params.with_sta
-            or getattr(self.params, "place_io_engine", "ieda") in {"openroad", "ecc"}
+            or getattr(self.params, "place_io_engine", "ieda") in {"openroad", "ecc", "eccdb"}
         ):
             return data_manager
         if hasattr(data_manager, "read_def") and hasattr(data_manager, "get_dmInst_ptr"):
@@ -416,8 +416,8 @@ class PlacementEngine:
                     summary,
                 )
             self.last_openroad_write_back_summary = summary
-        elif place_io_engine == "ecc":
-            import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
+        elif place_io_engine in {"ecc", "eccdb"}:
+            placeio_ecc = self.placedb.native_place_io()
 
             placeio_ecc.PlaceIOFunction.write_def(self.placedb.rawdb, def_file)
         else:
@@ -428,8 +428,8 @@ class PlacementEngine:
 
     def write_verilog(self, verilog_file):
         place_io_engine = getattr(self.params, "place_io_engine", "ieda")
-        if place_io_engine == "ecc":
-            import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
+        if place_io_engine in {"ecc", "eccdb"}:
+            placeio_ecc = self.placedb.native_place_io()
 
             os.makedirs(os.path.dirname(str(verilog_file)) or ".", exist_ok=True)
             return placeio_ecc.PlaceIOFunction.write_verilog(
@@ -2928,8 +2928,8 @@ class PlacementEngine:
             % (self.params.design_name()),
         )
         place_io_engine = getattr(self.params, "place_io_engine", "ieda")
-        if place_io_engine == "ecc":
-            import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
+        if place_io_engine in {"ecc", "eccdb"}:
+            placeio_ecc = self.placedb.native_place_io()
 
             placeio_ecc.PlaceIOFunction.write_tcl(self.placedb.rawdb, tcl_file)
         elif place_io_engine != "openroad":
@@ -2965,9 +2965,7 @@ class PlacementEngine:
             return self._run_joint_staged_smoke_v1()
         tt = time.time()
         if getattr(self.params, "macro_only", False):
-            candidate_count = int(
-                np.count_nonzero(self.placedb.pydb.macro_writeback_candidate)
-            )
+            candidate_count = self.placedb.macro_writeback_count()
             if candidate_count == 0:
                 result = {
                     "executed": False,

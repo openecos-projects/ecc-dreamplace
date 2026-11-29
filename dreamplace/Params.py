@@ -398,7 +398,7 @@ class Params:
     def normalize_inflation_density_weight_scale(self):
         name = "inflation_density_weight_scale"
         try:
-            value = float(getattr(self, name, 0.001))
+            value = float(getattr(self, name, 0.1))
         except (TypeError, ValueError):
             raise ValueError("%s must be numeric" % name) from None
         if not math.isfinite(value) or value <= 0.0:

@@ -973,8 +973,8 @@
         "default": 0.1
     },
     "inflation_density_weight_scale": {
-        "description": "positive scale for the Xplace-style density-weight restart ratio after inflation; the default 0.001 keeps the restarted density force small, 1.0 uses the normalized gradient ratio directly, and 0.1 reproduces the historical DreamPlace post-restart scale",
-        "default": 0.001
+        "description": "positive scale for the Xplace-style density-weight restart ratio after inflation; the default 0.1 reproduces the historical DreamPlace post-restart scale, 1.0 uses the normalized gradient ratio directly, and smaller values (e.g. 0.001) keep the restarted density force softer",
+        "default": 0.1
     },
     "inflation_filler_consumption_mode": {
         "description": "how routability inflation consumes filler: filler_first subtracts the inflation area from filler before raising target density, proportional shrinks filler and non-filler whitespace together, capacity_only preserves the legacy limit-only shrink",

@@ -28,7 +28,7 @@ def _make_model():
     return model
 
 
-def _make_params(density_weight=8.0e-5, restart_scale=0.001):
+def _make_params(density_weight=8.0e-5, restart_scale=0.1):
     return SimpleNamespace(
         density_weight=density_weight,
         inflation_density_weight_scale=restart_scale,
@@ -101,14 +101,14 @@ def test_inflation_density_weight_scale_schema_and_normalization():
     metadata = json.loads(
         (Path(__file__).resolve().parents[2] / "dreamplace/params.json").read_text()
     )
-    assert metadata["inflation_density_weight_scale"]["default"] == 0.001
+    assert metadata["inflation_density_weight_scale"]["default"] == 0.1
 
     params = Params()
     params.fromJson({})
-    assert params.inflation_density_weight_scale == pytest.approx(0.001)
-
-    params.fromJson({"inflation_density_weight_scale": "0.1"})
     assert params.inflation_density_weight_scale == pytest.approx(0.1)
+
+    params.fromJson({"inflation_density_weight_scale": "0.001"})
+    assert params.inflation_density_weight_scale == pytest.approx(0.001)
 
     params.fromCmdLine(["--inflation_density_weight_scale=0.25"])
     assert params.inflation_density_weight_scale == pytest.approx(0.25)

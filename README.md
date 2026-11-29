@@ -158,7 +158,7 @@ Relevant configuration knobs include:
 | `max_route_opt_adjust_rate` | Maximum route-driven area inflation rate. |
 | `route_opt_adjust_exponent` | Exponent applied to the route utilization map before inflation. |
 | `route_area_adjust_stop_ratio` | Stop threshold for route-area inflation. |
-| `inflation_density_weight_scale` | Scale on the Xplace-style density-gradient restart ratio after inflation; defaults to `0.001`, while `1.0` uses the ratio directly and `0.1` reproduces the historical DreamPlace factor. |
+| `inflation_density_weight_scale` | Scale on the Xplace-style density-gradient restart ratio after inflation; defaults to `0.1` (the historical DreamPlace factor), while `1.0` uses the ratio directly and smaller values (e.g. `0.001`) keep the restarted density force softer. |
 | `inflation_filler_consumption_mode` | How routability inflation consumes whitespace: `filler_first` (default) shrinks filler before raising target density, `proportional` shrinks filler and other whitespace together, and `capacity_only` preserves filler until the placement-area limit. |
 | `l_shape_weight_max_multiplier` | Relative cap for the adaptive L-shape weight. Each calibration epoch stores its first applied weight as `w0` and limits later growth to `multiplier * w0`; default `10.0`, while `0` disables the relative cap. |
 

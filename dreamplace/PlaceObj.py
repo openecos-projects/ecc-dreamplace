@@ -10952,7 +10952,7 @@ class PlaceObj(nn.Module):
         immediately dividing by params.density_weight.
         """
         density_weight_scale = getattr(
-            params, "inflation_density_weight_scale", 0.001
+            params, "inflation_density_weight_scale", 0.1
         )
         try:
             density_weight_scale = float(density_weight_scale)

@@ -35,24 +35,60 @@ class ReplayCaptureTest(unittest.TestCase):
                 self.assertEqual(frame["sequence"], x)
                 self.assertEqual(frame["objects"]["inst:a"]["bbox"], [x, 0, x + 4, 2])
 
-    def test_optimizer_stride_and_hard_cap(self):
+    def test_optimizer_sampling_covers_early_spreading_and_late_convergence(self):
+        early_iterations = list(range(30, 241, 30))
+        late_iterations = list(range(585, 3001, 345))
+        with patch.dict(os.environ, {
+            "ECC_REPLAY_SAMPLE_ITERATIONS": "30", "ECC_REPLAY_MAX_ITERATION_SAMPLES": "16",
+        }):
+            for end, expected in ((300, early_iterations), (3000, early_iterations + late_iterations)):
+                with self.subTest(end=end), tempfile.TemporaryDirectory() as tmp:
+                    recorder, params, db = self.make_placement(tmp)
+                    for iteration in range(1, end + 1):
+                        if recorder.due(iteration, total_iterations=3000):
+                            recorder.sample(params, db, [iteration, 0], "pre_optimizer_step", iteration)
+                    frames = [json.loads(p.read_text()) for p in sorted(Path(tmp).glob("dp-*.json"))]
+                    iterations = [frame["iteration"] for frame in frames]
+                    self.assertEqual(iterations, expected)
+                    self.assertLessEqual(len(iterations), recorder.max_iteration_samples)
+
+    def test_optimizer_iteration_restart_preserves_hard_cap(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "ECC_REPLAY_SAMPLE_ITERATIONS": "2", "ECC_REPLAY_MAX_ITERATION_SAMPLES": "7",
         }):
             recorder, params, db = self.make_placement(tmp)
-            self.assertFalse(recorder.due(0))
-            recorder.sample(params, db, [0, 0], "pre_optimizer_step", iteration=0)
-            self.assertEqual(recorder.sequence, 0)
-            self.assertTrue(recorder.due(2))
-            self.assertFalse(recorder.due(2, 701))
-            for i in range(1, 2300):
-                if recorder.due(i, 701):
-                    recorder.sample(params, db, [i, 0], "pre_optimizer_step", iteration=i)
-            recorder.sample(params, db, [2300, 0], "pre_optimizer_step", iteration=2300)
-            recorder.sample(params, db, [2301, 0], "placement_end")
+            for window, end in enumerate((4, 100)):
+                for iteration in range(1, end + 1):
+                    if recorder.due(iteration):
+                        recorder.sample(params, db, [iteration, window], "pre_optimizer_step", iteration)
+            self.assertFalse(recorder.due(101))
+            recorder.sample(params, db, [101, 0], "pre_optimizer_step", iteration=101)
+            recorder.sample(params, db, [102, 0], "placement_end")
             frames = [json.loads(p.read_text()) for p in sorted(Path(tmp).glob("dp-*.json"))]
-            self.assertEqual([f["iteration"] for f in frames[:-1]], list(range(100, 701, 100)))
+            self.assertEqual([f["iteration"] for f in frames[:-1]], [2, 4, 2, 6, 14, 30, 62])
+            self.assertEqual(recorder.iteration_samples, recorder.max_iteration_samples)
             self.assertEqual(frames[-1]["phase"], "placement_end")
+
+    def test_optimizer_skips_iteration_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder, params, db = self.make_placement(tmp)
+            self.assertFalse(recorder.due(0, total_iterations=3000))
+            recorder.sample(params, db, [0, 0], "pre_optimizer_step", iteration=0)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_duplicate_optimizer_snapshot_does_not_advance_spacing(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "ECC_REPLAY_SAMPLE_ITERATIONS": "30", "ECC_REPLAY_MAX_ITERATION_SAMPLES": "16",
+        }):
+            recorder, params, db = self.make_placement(tmp)
+            recorder.sample(params, db, [1, 0], "pre_optimizer_step", iteration=30)
+            self.assertTrue(recorder.due(60))
+            recorder.sample(params, db, [1, 0], "pre_optimizer_step", iteration=60)
+            self.assertTrue(recorder.due(61))
+            recorder.sample(params, db, [2, 0], "pre_optimizer_step", iteration=61)
+            self.assertFalse(recorder.due(90))
+            self.assertTrue(recorder.due(91))
+            self.assertEqual(recorder.iteration_samples, 2)
 
     def test_default_and_invalid_iteration_cap(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):

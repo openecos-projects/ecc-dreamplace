@@ -57,6 +57,7 @@ class PlacementReplayCapture:
         self.start_ns = start_ns
         self.sequence = 0
         self.iteration_samples = 0
+        self._last_sampled_iter = 0
         self._last_snapshot = None
         self.interval = int(os.environ.get("ECC_REPLAY_SAMPLE_ITERATIONS", "30"))
         self.max_iteration_samples = int(os.environ.get("ECC_REPLAY_MAX_ITERATION_SAMPLES", "16"))
@@ -68,9 +69,24 @@ class PlacementReplayCapture:
         return self
 
     def due(self, iteration, total_iterations=None):
-        stride = max(self.interval, (total_iterations or 0) // self.max_iteration_samples)
-        return (self.directory is not None and iteration > 0 and iteration % stride == 0
-                and self.iteration_samples < self.max_iteration_samples)
+        if (
+            self.directory is None
+            or iteration <= 0
+            or self.iteration_samples >= self.max_iteration_samples
+        ):
+            return False
+
+        # A restarted placement window resets spacing while sharing the frame budget.
+        last = 0 if iteration < self._last_sampled_iter else self._last_sampled_iter
+        half = max(1, self.max_iteration_samples // 2)
+        if self.iteration_samples < half:
+            gap = self.interval
+        elif total_iterations is not None and total_iterations > last:
+            remaining_slots = max(1, self.max_iteration_samples - self.iteration_samples)
+            gap = max(self.interval * 2, (total_iterations - last) // remaining_slots)
+        else:
+            gap = self.interval * (1 << min(6, self.iteration_samples - half + 1))
+        return iteration - last >= gap
 
     def sample(self, params, placedb, pos, phase, iteration=None, committed=False, metrics=None):
         if self.directory is None:
@@ -147,6 +163,7 @@ class PlacementReplayCapture:
             self._last_snapshot = snapshot
             if optimizer_step:
                 self.iteration_samples += 1
+                self._last_sampled_iter = iteration
             self.sequence += 1
         except Exception:
             logging.exception("Replay sampling disabled after capture failure")

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import numpy as np
-from dreamplace.replay_capture import PlacementReplayCapture, capture_decision, capture_native_backend
+from dreamplace.replay_capture import PlacementReplayCapture, capture_native_backend
 
 
 class ReplayCaptureTest(unittest.TestCase):
@@ -57,7 +57,7 @@ class ReplayCaptureTest(unittest.TestCase):
     def test_default_and_invalid_iteration_cap(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
             os.environ.pop("ECC_REPLAY_MAX_ITERATION_SAMPLES", None)
-            self.assertEqual(PlacementReplayCapture(tmp, 10).max_iteration_samples, 20)
+            self.assertEqual(PlacementReplayCapture(tmp, 10).max_iteration_samples, 16)
             for invalid in ("0", "-1", "1.5"):
                 with self.subTest(value=invalid), self.assertRaises(ValueError):
                     os.environ["ECC_REPLAY_MAX_ITERATION_SAMPLES"] = invalid
@@ -91,6 +91,33 @@ class ReplayCaptureTest(unittest.TestCase):
             self.assertEqual(frame["phase"], 'phase "a"')
             self.assertEqual(frame["objects"], json.loads(payload))
 
+    def test_multi_fence_replay_captures_final_abacus_geometry(self):
+        from dreamplace.BasicPlace import BasicPlace
+
+        def region_ops(region_id, params, placedb, data, device):
+            def greedy(pos):
+                return pos + [1, 0], pos, pos
+
+            def abacus(pos, pos_ml, pos_gl):
+                return pos + [0, region_id + 1]
+
+            return greedy, abacus
+
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder, params, db = self.make_placement(tmp)
+            db.regions = ["fence"]
+            placer = SimpleNamespace(build_fence_region_legalization=region_ops,
+                                     op_collections=SimpleNamespace(legality_check_op=lambda pos: True))
+            legalize, _ = BasicPlace.build_multi_fence_region_legalization(placer, params, db, None, "cpu")
+            result = legalize(np.array([0, 0]))
+            np.testing.assert_array_equal(result, [2, 3])
+            recorder.sample(params, db, result, "after_legalization")
+            recorder.sample(params, db, result, "placement_end")
+            frame_path, = Path(tmp).glob("*.json")
+            frame = json.loads(frame_path.read_text())
+            self.assertEqual(frame["phase"], "fence_abacus")
+            self.assertEqual(frame["objects"]["inst:a"]["bbox"], [2, 3, 6, 5])
+
     def test_native_frame_interrupts_placement_deduplication(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
             "ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10",
@@ -113,7 +140,7 @@ class ReplayCaptureTest(unittest.TestCase):
                 self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "error.json"])
 
     def test_failed_writes_stop_and_remove_temporary(self):
-        for kind in ("sample", "decision", "native"):
+        for kind in ("sample", "native"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 "ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10",
             }), patch.object(Path, "replace", side_effect=OSError) as replace:
@@ -124,8 +151,6 @@ class ReplayCaptureTest(unittest.TestCase):
                     for _ in range(2):
                         if kind == "sample":
                             recorder.sample(params, db, [0, 0], "placement")
-                        elif kind == "decision":
-                            capture_decision(params, "decision", {})
                         else:
                             capture_native_backend(raw, "commit")
                 replace.assert_called_once()
@@ -146,7 +171,7 @@ class ReplayCaptureTest(unittest.TestCase):
                     self.assertEqual(list(Path(tmp).iterdir()), [])
                     raw_db.module.ecc.replay_geometry.assert_not_called()
 
-    def test_aux_frames_sanitize_metrics_and_survive_identical_timestamps(self):
+    def test_native_frames_sanitize_metrics_and_survive_identical_timestamps(self):
         metrics = {"count": np.int64(7), "score": np.float32(1.5), "accepted": np.bool_(True),
                    "label": "ok", "nan": float("nan"), "positive": np.float32(np.inf),
                    "negative": -np.inf, "array": np.array([2]), "rounds": [1, 2]}
@@ -154,19 +179,15 @@ class ReplayCaptureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             os.environ, {"ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10"}
         ), patch("dreamplace.replay_capture.time.monotonic_ns", return_value=20):
-            params = SimpleNamespace(_replay_capture=PlacementReplayCapture(tmp, 10))
             raw_db = SimpleNamespace(module=SimpleNamespace(replay_geometry=lambda: "{}"))
             for phase, summary in (("first", metrics), ("second", None)):
                 capture_native_backend(raw_db, phase, summary)
-                capture_decision(params, phase, summary)
-            for prefix, extra in (("dp-native", {}), ("decision", {"evaluated_rounds": 2})):
-                paths = list(Path(tmp).glob(f"{prefix}-20-*.json"))
-                self.assertEqual(len(paths), 2)
-                frames = [json.loads(path.read_text()) for path in paths]
-                by_phase = {frame["phase"]: frame["metrics"] for frame in frames}
-                self.assertEqual(by_phase, {"first": {**expected, **extra}, "second": {}})
-                self.assertIs(by_phase["first"]["accepted"], True)
-            self.assertEqual(len(list(Path(tmp).iterdir())), 4)
+            paths = list(Path(tmp).glob("dp-native-20-*.json"))
+            self.assertEqual(len(paths), 2)
+            frames = [json.loads(path.read_text()) for path in paths]
+            by_phase = {frame["phase"]: frame["metrics"] for frame in frames}
+            self.assertEqual(by_phase, {"first": expected, "second": {}})
+            self.assertIs(by_phase["first"]["accepted"], True)
 
     def test_apply_uses_native_refresh_geometry_after_sizing(self):
         from dreamplace.macroPlaceDB import MacroPlaceDB

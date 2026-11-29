@@ -59,7 +59,7 @@ class PlacementReplayCapture:
         self.iteration_samples = 0
         self._last_snapshot = None
         self.interval = int(os.environ.get("ECC_REPLAY_SAMPLE_ITERATIONS", "30"))
-        self.max_iteration_samples = int(os.environ.get("ECC_REPLAY_MAX_ITERATION_SAMPLES", "20"))
+        self.max_iteration_samples = int(os.environ.get("ECC_REPLAY_MAX_ITERATION_SAMPLES", "16"))
         if self.interval <= 0 or self.max_iteration_samples <= 0:
             raise ValueError("Replay sampling interval and maximum must be positive")
 
@@ -210,27 +210,3 @@ def capture_native_backend(raw_db, phase, metrics=None):
             (Path(directory) / "error.json").write_text('{"error":"native optimization capture failed"}')
         except OSError:
             logging.exception("Cannot write Replay failure marker")
-
-
-def capture_decision(params, phase, summary):
-    """Record evaluated virtual decisions without publishing candidate geometry."""
-    recorder = getattr(params, "_replay_capture", None)
-    if recorder is None or recorder.directory is None:
-        return
-    try:
-        stamp = time.monotonic_ns()
-        scalar = _sanitize_metrics(summary)
-        rounds = (summary or {}).get("rounds")
-        if isinstance(rounds, (list, tuple)):
-            scalar["evaluated_rounds"] = len(rounds)
-        frame = {"sequence": stamp, "elapsed_ns": stamp - recorder.start_ns,
-                 "phase": phase, "subflow": "optimization decisions", "scope": "patch",
-                 "state_domain": "analysis_state", "objects": {}, "metrics": scalar}
-        _write_frame(_aux_path(recorder.directory, "decision", stamp), _compact_json(frame))
-    except Exception:
-        logging.exception("Replay decision capture failed")
-        try:
-            (recorder.directory / "error.json").write_text('{"error":"decision capture failed"}')
-        except OSError:
-            logging.exception("Cannot write Replay failure marker")
-        recorder.directory = None

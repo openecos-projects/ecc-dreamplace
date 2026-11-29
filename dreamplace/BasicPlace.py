@@ -2202,7 +2202,6 @@ class BasicPlace(nn.Module):
                 pos, pos_ml, pos_gl = legal_ops[i][0](pos)
                 pos_ml_list.append(pos_ml)
                 pos_gl_list.append(pos_gl)
-            capture(params, placedb, pos, "fence_greedy")
             legal = self.op_collections.legality_check_op(pos)
             if not legal:
                 logging.error("legality check failed in greedy legalization")

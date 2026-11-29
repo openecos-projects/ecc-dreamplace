@@ -109,7 +109,7 @@ void clk2qSingleRow(
     }
   } else {
     double rr = neg_inf, rf = neg_inf, fr = neg_inf, ff = neg_inf;
-    double rr_t = 0.0, rf_t = 0.0, fr_t = 0.0, ff_t = 0.0;
+    double rr_t = neg_inf, rf_t = neg_inf, fr_t = neg_inf, ff_t = neg_inf;
     if (rising_edge) {
       rr = timingLutQuery(delay_rise, row, clk_r[clock_pin], cap_r).value;
       rf = timingLutQuery(delay_fall, row, clk_r[clock_pin], cap_f).value;
@@ -125,8 +125,10 @@ void clk2qSingleRow(
     double wa = 0.0, wb = 0.0;
     rise_update = pairMaximum(rr, fr, smooth_pairwise, alpha, wa, wb);
     fall_update = pairMaximum(rf, ff, smooth_pairwise, alpha, wa, wb);
-    rise_tran = pairMaximum(rr_t, fr_t, smooth_pairwise, alpha, wa, wb);
-    fall_tran = pairMaximum(rf_t, ff_t, smooth_pairwise, alpha, wa, wb);
+    const double rt_val = pairMaximum(rr_t, fr_t, smooth_pairwise, alpha, wa, wb);
+    const double ft_val = pairMaximum(rf_t, ff_t, smooth_pairwise, alpha, wa, wb);
+    rise_tran = std::isfinite(rt_val) ? rt_val : 0.0;
+    fall_tran = std::isfinite(ft_val) ? ft_val : 0.0;
   }
   out[0] = rise_update;
   out[1] = fall_update;
@@ -1027,7 +1029,7 @@ bool IncrementalSizingEngine::recomputeState(
       cellValueRow4AtLoad<double>(
           0, 0, arc[3], arc[4], 1, in_ra, in_fa, in_rs_arr, in_fs_arr,
           pin_load_r_[out_pin], pin_load_f_[out_pin], rd, fd, rt, ft,
-          v, pairwise_smooth_, pairwise_alpha_, edge.mask);
+          v, pairwise_smooth_, pairwise_alpha_, edge.mask, arc[5]);
       if (edge.kind == IncomingEdge::Kind::kCell) {
         const bool ok_r = state_valid_[state_id][0] && ((edge.mask & 5) != 0);
         const bool ok_f = state_valid_[state_id][1] && ((edge.mask & 10) != 0);

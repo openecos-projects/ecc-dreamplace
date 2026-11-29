@@ -443,7 +443,134 @@ def refresh_action_valid_instances(context):
     return context.valid_instances
 
 
+def apply_action_clk2q_aat(
+    timing,
+    level_inst_arcs,
+    start,
+    end,
+    pin_lanes,
+    clock_inputs,
+    pin_caps,
+    *,
+    use_surrogate,
+):
+    """Attach discrete-action LUT probes to level-0 clock-to-Q arcs."""
+
+    pin_rAAT, pin_fAAT, pin_rtran, pin_ftran = pin_lanes
+    pin_r_aat_in, pin_f_aat_in, pin_r_slew_in, pin_f_slew_in = clock_inputs
+    pin_net_cap_rise, pin_net_cap_fall = pin_caps
+    device = pin_rAAT.device
+    start_idx = int(start.detach().item()) if torch.is_tensor(start) else int(start)
+    end_idx = int(end.detach().item()) if torch.is_tensor(end) else int(end)
+    if start_idx >= end_idx:
+        return (
+            torch.empty(0, dtype=torch.long, device=device),
+            pin_rAAT,
+            pin_fAAT,
+            pin_rtran,
+            pin_ftran,
+        )
+    if use_surrogate:
+        raise RuntimeError("lut_action requires the fixed-master native cell LUT path")
+    from .cell_aat_native import _tables
+    from .hard_scatter_native import scatter_slew_max
+    from .timing_propagation import (
+        SMOOTH_MAX_ALPHA,
+        SMOOTH_MAX_ENABLED,
+        _force_hard_pairwise_max_enabled,
+        scatter_timing_max,
+    )
+
+    tables = _tables(timing)
+    if tables is None:
+        raise RuntimeError(
+            "lut_action requires raw 2D LUT tables; cached coefficient "
+            "tables are not supported by the action path"
+        )
+    action_context = timing._active_discrete_action_context
+    num_pins = pin_rAAT.numel()
+    clk_arcs = level_inst_arcs.clone()
+    clock_pins = getattr(timing, "clock_pins", None)
+    if clock_pins is not None and clock_pins.numel() > 0:
+        clk_arcs[:, 0] = clock_pins.to(device=device, dtype=clk_arcs.dtype)[
+            level_inst_arcs[:, 0].long()
+        ]
+    in_pins = clk_arcs[:, 0].long()
+    out_pins = level_inst_arcs[:, 1]
+    clk_ra = pin_rAAT.new_zeros(num_pins)
+    clk_fa = pin_fAAT.new_zeros(num_pins)
+    if pin_r_aat_in is not None:
+        clk_ra = clk_ra.index_put((in_pins,), pin_r_aat_in, accumulate=False)
+        clk_fa = clk_fa.index_put((in_pins,), pin_f_aat_in, accumulate=False)
+    clk_rs = pin_rtran.new_zeros(num_pins).index_put(
+        (in_pins,), pin_r_slew_in, accumulate=False
+    )
+    clk_fs = pin_ftran.new_zeros(num_pins).index_put(
+        (in_pins,), pin_f_slew_in, accumulate=False
+    )
+    global_rows = torch.arange(start_idx, end_idx, device=device, dtype=torch.long)
+    updates = apply_action_cell_aat(
+        clk_arcs,
+        (
+            clk_ra,
+            clk_fa,
+            clk_rs,
+            clk_fs,
+            pin_net_cap_rise[:num_pins],
+            pin_net_cap_fall[:num_pins],
+        ),
+        tables,
+        SMOOTH_MAX_ENABLED and not _force_hard_pairwise_max_enabled(),
+        SMOOTH_MAX_ALPHA,
+        target_arc_ids=action_context.target_arc_ids.index_select(0, global_rows),
+        target_senses=action_context.target_senses.index_select(0, global_rows),
+        valid_arcs=action_context.valid_arcs.index_select(0, global_rows),
+        inst_ids=action_context.inst_ids.index_select(0, global_rows),
+        beta=action_context.beta,
+        context=action_context,
+        global_rows=global_rows,
+        cap_delta_r=(
+            action_context.output_rcap_delta.index_select(0, global_rows)
+            if action_context.output_rcap_delta is not None
+            else None
+        ),
+        cap_delta_f=(
+            action_context.output_fcap_delta.index_select(0, global_rows)
+            if action_context.output_fcap_delta is not None
+            else None
+        ),
+        need_delays=False,
+        defer_target_queries=True,
+    )
+    r_trans = torch.where(
+        updates[:, 2] > -1e8, updates[:, 2], torch.zeros_like(updates[:, 2])
+    )
+    f_trans = torch.where(
+        updates[:, 3] > -1e8, updates[:, 3], torch.zeros_like(updates[:, 3])
+    )
+    pin_rAAT = scatter_timing_max(
+        pin_rAAT,
+        out_pins,
+        updates[:, 0],
+        include_self=False,
+        mode=timing.timing_aggregation_mode,
+        tau_ps=timing.timing_aggregation_tau_ps,
+    )
+    pin_fAAT = scatter_timing_max(
+        pin_fAAT,
+        out_pins,
+        updates[:, 1],
+        include_self=False,
+        mode=timing.timing_aggregation_mode,
+        tau_ps=timing.timing_aggregation_tau_ps,
+    )
+    pin_rtran = scatter_slew_max(pin_rtran, out_pins.long(), r_trans, include_self=False)
+    pin_ftran = scatter_slew_max(pin_ftran, out_pins.long(), f_trans, include_self=False)
+    return (torch.unique(timing.pin_net[out_pins]), pin_rAAT, pin_fAAT, pin_rtran, pin_ftran)
+
+
 __all__ = [
     "apply_action_cell_aat",
+    "apply_action_clk2q_aat",
     "refresh_action_valid_instances",
 ]

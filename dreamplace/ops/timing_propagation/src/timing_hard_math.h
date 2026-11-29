@@ -255,7 +255,10 @@ void clk2qRows(const int64_t* arc_ptr, int64_t count, int64_t columns, int64_t p
       scalar_t rf = -std::numeric_limits<scalar_t>::infinity();
       scalar_t fr = -std::numeric_limits<scalar_t>::infinity();
       scalar_t ff = -std::numeric_limits<scalar_t>::infinity();
-      scalar_t rr_tran = 0, rf_tran = 0, fr_tran = 0, ff_tran = 0;
+      scalar_t rr_tran = -std::numeric_limits<scalar_t>::infinity();
+      scalar_t rf_tran = -std::numeric_limits<scalar_t>::infinity();
+      scalar_t fr_tran = -std::numeric_limits<scalar_t>::infinity();
+      scalar_t ff_tran = -std::numeric_limits<scalar_t>::infinity();
       if (rising_edge) {
         rr = timingLutQuery(delay_rise, row, clk_r[clock_pin], cap_r[output]).value;
         rf = timingLutQuery(delay_fall, row, clk_r[clock_pin], cap_f[output]).value;
@@ -271,8 +274,10 @@ void clk2qRows(const int64_t* arc_ptr, int64_t count, int64_t columns, int64_t p
       scalar_t rise_a, rise_b, fall_a, fall_b;
       rise_update = pairMaximum(rr, fr, smooth_pairwise, scalar_t(alpha), rise_a, rise_b);
       fall_update = pairMaximum(rf, ff, smooth_pairwise, scalar_t(alpha), fall_a, fall_b);
-      rise_transition = pairMaximum(rr_tran, fr_tran, smooth_pairwise, scalar_t(alpha), rise_a, rise_b);
-      fall_transition = pairMaximum(rf_tran, ff_tran, smooth_pairwise, scalar_t(alpha), fall_a, fall_b);
+      const scalar_t rt_val = pairMaximum(rr_tran, fr_tran, smooth_pairwise, scalar_t(alpha), rise_a, rise_b);
+      const scalar_t ft_val = pairMaximum(rf_tran, ff_tran, smooth_pairwise, scalar_t(alpha), fall_a, fall_b);
+      rise_transition = std::isfinite(rt_val) ? rt_val : scalar_t(0);
+      fall_transition = std::isfinite(ft_val) ? ft_val : scalar_t(0);
     }
     if (!touched[output]) {
       out_ra[output] = rise_update;

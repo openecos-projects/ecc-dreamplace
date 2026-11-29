@@ -4318,6 +4318,20 @@ class TimingPropagation(nn.Module):
         pin_r_load_out = pin_net_cap_rise[arc_out_pins]
         pin_f_load_out = pin_net_cap_fall[arc_out_pins]
 
+        if getattr(self, "_active_discrete_action_context", None) is not None:
+            from .action_cell_aat import apply_action_clk2q_aat
+
+            return apply_action_clk2q_aat(
+                self,
+                level_inst_arcs,
+                start,
+                end,
+                (pin_rAAT, pin_fAAT, pin_rtran, pin_ftran),
+                (pin_r_aat_in, pin_f_aat_in, pin_r_slew_in, pin_f_slew_in),
+                (pin_net_cap_rise, pin_net_cap_fall),
+                use_surrogate=use_surrogate,
+            )
+
         # --- 初始化更新张量 (与您的风格一致) ---
         num_level_arcs = level_inst_arcs.shape[0]
         r_trans = torch.zeros(num_level_arcs, device=device, dtype=self.dtype)
@@ -4451,8 +4465,8 @@ class TimingPropagation(nn.Module):
             # 1. 由 Rising Edge Clock 触发
             aat_rr_re = torch.full_like(r_trans, -torch.inf)
             aat_rf_re = torch.full_like(r_trans, -torch.inf)
-            tran_rr_re = torch.zeros_like(r_trans)
-            tran_rf_re = torch.zeros_like(r_trans)
+            tran_rr_re = torch.full_like(r_trans, -torch.inf)
+            tran_rf_re = torch.full_like(r_trans, -torch.inf)
             sub_mask_re = mask & (is_rising_edge | is_both_edge)
             if torch.any(sub_mask_re):
                 delay_rr = self.r_delay_entry(
@@ -4496,8 +4510,8 @@ class TimingPropagation(nn.Module):
             # 2. 由 Falling Edge Clock 触发
             aat_fr_fe = torch.full_like(r_trans, -torch.inf)
             aat_ff_fe = torch.full_like(r_trans, -torch.inf)
-            tran_fr_fe = torch.zeros_like(r_trans)
-            tran_ff_fe = torch.zeros_like(r_trans)
+            tran_fr_fe = torch.full_like(r_trans, -torch.inf)
+            tran_ff_fe = torch.full_like(r_trans, -torch.inf)
             sub_mask_fe = mask & (is_falling_edge | is_both_edge)
             if torch.any(sub_mask_fe):
                 delay_fr = self.r_delay_entry(
@@ -4544,9 +4558,15 @@ class TimingPropagation(nn.Module):
             # Fall AAT 更新: worst of (r->f from rising_clk, f->f from falling_clk)
             f_aat_updates[mask] = smooth_max(aat_rf_re[mask], aat_ff_fe[mask], alpha=SMOOTH_MAX_ALPHA)
             # Rise Tran 更新
-            r_trans[mask] = smooth_max(tran_rr_re[mask], tran_fr_fe[mask], alpha=SMOOTH_MAX_ALPHA)
+            rt_merged = smooth_max(tran_rr_re[mask], tran_fr_fe[mask], alpha=SMOOTH_MAX_ALPHA)
+            r_trans[mask] = torch.where(
+                torch.isfinite(rt_merged), rt_merged, torch.zeros_like(rt_merged)
+            )
             # Fall Tran 更新
-            f_trans[mask] = smooth_max(tran_rf_re[mask], tran_ff_fe[mask], alpha=SMOOTH_MAX_ALPHA)
+            ft_merged = smooth_max(tran_rf_re[mask], tran_ff_fe[mask], alpha=SMOOTH_MAX_ALPHA)
+            f_trans[mask] = torch.where(
+                torch.isfinite(ft_merged), ft_merged, torch.zeros_like(ft_merged)
+            )
 
         # --- 4. 聚合更新 (与您的风格一致) ---
         pin_rAAT = scatter_timing_max(

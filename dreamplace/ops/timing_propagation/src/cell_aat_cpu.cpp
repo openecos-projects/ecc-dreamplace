@@ -47,15 +47,17 @@ void cellAatActionValuesCpuLauncher(
   for (int i = 0; i < count; ++i) {
     const int64_t* arc = arcs + i * columns;
     const int64_t in = arc[0], out = arc[1];
+    const int64_t trigger = columns > 5 ? arc[5] : 0;
+    const int mask = columns > 8 ? arc[8] : 15;
     scalar_t* current = updates + i * 8;
     if (need_delays) {
       cellValueRowAt<scalar_t>(in, out, arc[3], arc[4], pins,
           ra, fa, rs, fs, rc, fc, rd, fd, rt, ft,
-          current, smooth, alpha, columns > 8 ? arc[8] : 15);
+          current, smooth, alpha, mask, trigger);
     } else {
       cellValueRow4At<scalar_t>(in, out, arc[3], arc[4], pins,
           ra, fa, rs, fs, rc, fc, rd, fd, rt, ft,
-          current, smooth, alpha, columns > 8 ? arc[8] : 15);
+          current, smooth, alpha, mask, trigger);
       for (int k = 4; k < 8; ++k) current[k] = 0;
     }
     for (int action = 0; action < action_count; ++action) {
@@ -64,17 +66,16 @@ void cellAatActionValuesCpuLauncher(
       for (int k = 0; k < 8; ++k) delta[k] = 0;
       finite_actions[key] = false;
       if (!valid_actions[key]) continue;
-      const int mask = columns > 8 ? arc[8] : 15;
       if (arc[4] != 1 && arc[4] != -1 && target_senses[key] == arc[4]) {
         scalar_t pos_cur[4], neg_cur[4], pos_tar[4], neg_tar[4];
         cellValueRow4At<scalar_t>(in, out, arc[3], 1, pins,
-            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, pos_cur, smooth, alpha, mask);
+            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, pos_cur, smooth, alpha, mask, trigger);
         cellValueRow4At<scalar_t>(in, out, arc[3], -1, pins,
-            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, neg_cur, smooth, alpha, mask);
+            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, neg_cur, smooth, alpha, mask, trigger);
         cellValueRow4At<scalar_t>(in, out, target_rows[key], 1, pins,
-            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, pos_tar, smooth, alpha, mask);
+            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, pos_tar, smooth, alpha, mask, trigger);
         cellValueRow4At<scalar_t>(in, out, target_rows[key], -1, pins,
-            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, neg_tar, smooth, alpha, mask);
+            ra, fa, rs, fs, rc, fc, rd, fd, rt, ft, neg_tar, smooth, alpha, mask, trigger);
         bool finite = true;
         for (int k = 0; k < 4; ++k) {
           finite = finite && std::isfinite(pos_cur[k]) && std::isfinite(neg_cur[k])
@@ -93,7 +94,7 @@ void cellAatActionValuesCpuLauncher(
       scalar_t target[4];
       cellValueRow4At<scalar_t>(in, out, target_rows[key], target_senses[key], pins,
           ra, fa, rs, fs, rc, fc, rd, fd, rt, ft,
-          target, smooth, alpha, mask);
+          target, smooth, alpha, mask, trigger);
       bool finite = true;
       for (int k = 0; k < 4; ++k) {
         finite = finite && std::isfinite(target[k]) && std::isfinite(current[k]);
@@ -129,6 +130,7 @@ void cellAatActionBackwardCpuLauncher(
     const int64_t* arc = arcs + i * columns;
     const int64_t in = arc[0], out = arc[1];
     const scalar_t* cur = current + i * 8;
+    const int64_t trigger = columns > 5 ? arc[5] : 0;
     const int mask = columns > 8 ? arc[8] : 15;
     for (int action = 0; action < action_count; ++action) {
       const int64_t key = i * action_count + action;
@@ -138,13 +140,13 @@ void cellAatActionBackwardCpuLauncher(
       if (arc[4] != 1 && arc[4] != -1 && target_senses[key] == arc[4]) {
         scalar_t pos_cur[4], neg_cur[4], pos_tar[4], neg_tar[4];
         cellValueRow4AtLoad<scalar_t>(in, out, arc[3], 1, pins,
-            ra, fa, rs, fs, rc[out], fc[out], rd, fd, rt, ft, pos_cur, smooth, alpha, mask);
+            ra, fa, rs, fs, rc[out], fc[out], rd, fd, rt, ft, pos_cur, smooth, alpha, mask, trigger);
         cellValueRow4AtLoad<scalar_t>(in, out, arc[3], -1, pins,
-            ra, fa, rs, fs, rc[out], fc[out], rd, fd, rt, ft, neg_cur, smooth, alpha, mask);
+            ra, fa, rs, fs, rc[out], fc[out], rd, fd, rt, ft, neg_cur, smooth, alpha, mask, trigger);
         cellValueRow4AtLoad<scalar_t>(in, out, target_rows[key], 1, pins,
-            ra, fa, rs, fs, target_rc, target_fc, rd, fd, rt, ft, pos_tar, smooth, alpha, mask);
+            ra, fa, rs, fs, target_rc, target_fc, rd, fd, rt, ft, pos_tar, smooth, alpha, mask, trigger);
         cellValueRow4AtLoad<scalar_t>(in, out, target_rows[key], -1, pins,
-            ra, fa, rs, fs, target_rc, target_fc, rd, fd, rt, ft, neg_tar, smooth, alpha, mask);
+            ra, fa, rs, fs, target_rc, target_fc, rd, fd, rt, ft, neg_tar, smooth, alpha, mask, trigger);
         bool finite = true;
         for (int k = 0; k < 4; ++k) {
           finite = finite && std::isfinite(pos_cur[k]) && std::isfinite(neg_cur[k])
@@ -165,7 +167,7 @@ void cellAatActionBackwardCpuLauncher(
       scalar_t target[4];
       cellValueRow4AtLoad<scalar_t>(in, out, target_rows[key], target_senses[key], pins,
           ra, fa, rs, fs, target_rc, target_fc, rd, fd, rt, ft,
-          target, smooth, alpha, mask);
+          target, smooth, alpha, mask, trigger);
       bool finite = true;
       for (int k = 0; k < 4; ++k) finite = finite && std::isfinite(target[k]);
       finite_actions[key] = finite;

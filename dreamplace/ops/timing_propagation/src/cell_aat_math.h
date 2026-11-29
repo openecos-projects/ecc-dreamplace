@@ -70,6 +70,7 @@ TIMING_INLINE void cellForwardRow(int i,
     scalar_t* updates, scalar_t* derivatives, bool smooth, scalar_t alpha, bool early = false) {
   const int64_t* arc = arcs + i * columns;
   const int64_t in = arc[0], out = arc[1], row = arc[3], sense = arc[4];
+  const int64_t trigger = columns > 5 ? arc[5] : 0;
   const int mask = columns > 8 ? arc[8] : 15;
   TIMING_ASSERT(in >= 0 && in < pins && out >= 0 && out < pins);
   scalar_t* v = updates + i * 8;
@@ -100,12 +101,18 @@ TIMING_INLINE void cellForwardRow(int i,
     queryJacobian(j, fall_delay, df, fall_slew, 5);
     for (int output = 0; output < 2; ++output) {
       const int input = positive ? output : 1 - output;
-      if (!(mask & (1 << (2 * input + output)))) {
+      const bool trigger_ok = input == 0 ? trigger >= 0 : trigger <= 0;
+      if (!(mask & (1 << (2 * input + output))) || !trigger_ok) {
         v[output] = early ? scalar_t(INFINITY) : scalar_t(-2e8);
         for (int column = 0; column < 6; ++column) j[output * 6 + column] = 0;
       }
+      if (!trigger_ok) {
+        v[output + 2] = early ? scalar_t(INFINITY) : scalar_t(-2e8);
+        for (int column = 0; column < 6; ++column) j[(output + 2) * 6 + column] = 0;
+      }
     }
   } else {
+    const bool use_r = trigger >= 0, use_f = trigger <= 0;
     const auto drr = cellLutQuery(rd, row, rs[in], rc[out], early);
     const auto dfr = cellLutQuery(rd, row, fs[in], rc[out], early);
     const auto dff = cellLutQuery(fd, row, fs[in], fc[out], early);
@@ -115,17 +122,15 @@ TIMING_INLINE void cellForwardRow(int i,
     const auto tff = cellLutQuery(ft, row, fs[in], fc[out], early);
     const auto trf = cellLutQuery(ft, row, rs[in], fc[out], early);
     scalar_t a, b;
-    v[0] = maskedArrivalPair(ra[in] + drr.value, fa[in] + dfr.value, mask & 1, mask & 4, smooth, alpha, early, a, b);
+    v[0] = maskedArrivalPair(ra[in] + drr.value, fa[in] + dfr.value, (mask & 1) && use_r, (mask & 4) && use_f, smooth, alpha, early, a, b);
     j[0] = a; j[1] = b; j[2] = a * drr.dt; j[3] = b * dfr.dt;
     j[4] = a * drr.dc + b * dfr.dc;
-    v[1] = maskedArrivalPair(fa[in] + dff.value, ra[in] + drf.value, mask & 8, mask & 2, smooth, alpha, early, a, b);
+    v[1] = maskedArrivalPair(fa[in] + dff.value, ra[in] + drf.value, (mask & 8) && use_f, (mask & 2) && use_r, smooth, alpha, early, a, b);
     j[6] = b; j[7] = a; j[8] = b * drf.dt; j[9] = a * dff.dt;
     j[11] = a * dff.dc + b * drf.dc;
-    v[2] = early ? pairEarly(trr.value, tfr.value, false, alpha, a, b)
-                 : pairMaximum(trr.value, tfr.value, smooth, alpha, a, b);
+    v[2] = maskedArrivalPair(trr.value, tfr.value, use_r, use_f, early ? false : smooth, alpha, early, a, b);
     j[14] = a * trr.dt; j[15] = b * tfr.dt; j[16] = a * trr.dc + b * tfr.dc;
-    v[3] = early ? pairEarly(tff.value, trf.value, false, alpha, a, b)
-                 : pairMaximum(tff.value, trf.value, smooth, alpha, a, b);
+    v[3] = maskedArrivalPair(tff.value, trf.value, use_f, use_r, early ? false : smooth, alpha, early, a, b);
     j[20] = b * trf.dt; j[21] = a * tff.dt; j[23] = a * tff.dc + b * trf.dc;
     v[4] = drr.value; v[5] = dfr.value; v[6] = drf.value; v[7] = dff.value;
     queryJacobian(j, 4, drr, 2, 4);
@@ -141,20 +146,24 @@ TIMING_INLINE void cellValueRowAtLoad(int64_t in, int64_t out, int64_t row,
     const scalar_t* ra, const scalar_t* fa, const scalar_t* rs, const scalar_t* fs,
     scalar_t rc_load, scalar_t fc_load, TimingLutTable<scalar_t> rd,
     TimingLutTable<scalar_t> fd, TimingLutTable<scalar_t> rt, TimingLutTable<scalar_t> ft,
-    scalar_t* v, bool smooth, scalar_t alpha, int mask = 15) {
+    scalar_t* v, bool smooth, scalar_t alpha, int mask = 15, int64_t trigger = 0) {
   TIMING_ASSERT(in >= 0 && in < pins && out >= 0 && out < pins);
+  const bool use_r = trigger >= 0, use_f = trigger <= 0;
   for (int k = 4; k < 8; ++k) v[k] = -INFINITY;
   if (sense == 1 || sense == -1) {
     const bool positive = sense == 1;
+    const bool r_trig = positive ? use_r : use_f;
+    const bool f_trig = positive ? use_f : use_r;
     const scalar_t r_slew = positive ? rs[in] : fs[in];
     const scalar_t f_slew = positive ? fs[in] : rs[in];
     const auto dr = timingLutQuery(rd, row, r_slew, rc_load);
     const auto df = timingLutQuery(fd, row, f_slew, fc_load);
     const auto tr = timingLutQuery(rt, row, r_slew, rc_load);
     const auto tf = timingLutQuery(ft, row, f_slew, fc_load);
-    v[0] = (mask & (positive ? 1 : 4)) ? (positive ? ra[in] : fa[in]) + dr.value : scalar_t(-2e8);
-    v[1] = (mask & (positive ? 8 : 2)) ? (positive ? fa[in] : ra[in]) + df.value : scalar_t(-2e8);
-    v[2] = tr.value; v[3] = tf.value;
+    v[0] = ((mask & (positive ? 1 : 4)) && r_trig) ? (positive ? ra[in] : fa[in]) + dr.value : scalar_t(-2e8);
+    v[1] = ((mask & (positive ? 8 : 2)) && f_trig) ? (positive ? fa[in] : ra[in]) + df.value : scalar_t(-2e8);
+    v[2] = r_trig ? tr.value : scalar_t(-2e8);
+    v[3] = f_trig ? tf.value : scalar_t(-2e8);
     v[positive ? 4 : 5] = dr.value;
     v[positive ? 7 : 6] = df.value;
   } else {
@@ -167,10 +176,10 @@ TIMING_INLINE void cellValueRowAtLoad(int64_t in, int64_t out, int64_t row,
     const auto tff = timingLutQuery(ft, row, fs[in], fc_load);
     const auto trf = timingLutQuery(ft, row, rs[in], fc_load);
     scalar_t a, b;
-    v[0] = maskedArrivalPair(ra[in] + drr.value, fa[in] + dfr.value, mask & 1, mask & 4, smooth, alpha, false, a, b);
-    v[1] = maskedArrivalPair(fa[in] + dff.value, ra[in] + drf.value, mask & 8, mask & 2, smooth, alpha, false, a, b);
-    v[2] = pairMaximum(trr.value, tfr.value, smooth, alpha, a, b);
-    v[3] = pairMaximum(tff.value, trf.value, smooth, alpha, a, b);
+    v[0] = maskedArrivalPair(ra[in] + drr.value, fa[in] + dfr.value, (mask & 1) && use_r, (mask & 4) && use_f, smooth, alpha, false, a, b);
+    v[1] = maskedArrivalPair(fa[in] + dff.value, ra[in] + drf.value, (mask & 8) && use_f, (mask & 2) && use_r, smooth, alpha, false, a, b);
+    v[2] = maskedArrivalPair(trr.value, tfr.value, use_r, use_f, smooth, alpha, false, a, b);
+    v[3] = maskedArrivalPair(tff.value, trf.value, use_f, use_r, smooth, alpha, false, a, b);
     v[4] = drr.value; v[5] = dfr.value; v[6] = drf.value; v[7] = dff.value;
   }
 }
@@ -181,9 +190,9 @@ TIMING_INLINE void cellValueRowAt(int64_t in, int64_t out, int64_t row,
     const scalar_t* ra, const scalar_t* fa, const scalar_t* rs, const scalar_t* fs,
     const scalar_t* rc, const scalar_t* fc, TimingLutTable<scalar_t> rd,
     TimingLutTable<scalar_t> fd, TimingLutTable<scalar_t> rt, TimingLutTable<scalar_t> ft,
-    scalar_t* values, bool smooth, scalar_t alpha, int mask = 15) {
+    scalar_t* values, bool smooth, scalar_t alpha, int mask = 15, int64_t trigger = 0) {
   cellValueRowAtLoad(in, out, row, sense, pins, ra, fa, rs, fs, rc[out], fc[out],
-      rd, fd, rt, ft, values, smooth, alpha, mask);
+      rd, fd, rt, ft, values, smooth, alpha, mask, trigger);
 }
 
 template <typename scalar_t>
@@ -196,7 +205,7 @@ TIMING_INLINE void cellValueRow(int i,
   const int64_t* arc = arcs + i * columns;
   cellValueRowAt<scalar_t>(arc[0], arc[1], arc[3], arc[4], pins,
       ra, fa, rs, fs, rc, fc, rd, fd, rt, ft,
-      updates + i * 8, smooth, alpha, columns > 8 ? arc[8] : 15);
+      updates + i * 8, smooth, alpha, columns > 8 ? arc[8] : 15, columns > 5 ? arc[5] : 0);
 }
 
 template <typename scalar_t>
@@ -205,10 +214,10 @@ TIMING_INLINE void cellValueRow4AtLoad(int64_t in, int64_t out, int64_t row,
     const scalar_t* ra, const scalar_t* fa, const scalar_t* rs, const scalar_t* fs,
     scalar_t rc_load, scalar_t fc_load, TimingLutTable<scalar_t> rd,
     TimingLutTable<scalar_t> fd, TimingLutTable<scalar_t> rt, TimingLutTable<scalar_t> ft,
-    scalar_t* values, bool smooth, scalar_t alpha, int mask = 15) {
+    scalar_t* values, bool smooth, scalar_t alpha, int mask = 15, int64_t trigger = 0) {
   scalar_t all[8];
   cellValueRowAtLoad(in, out, row, sense, pins, ra, fa, rs, fs, rc_load, fc_load,
-      rd, fd, rt, ft, all, smooth, alpha, mask);
+      rd, fd, rt, ft, all, smooth, alpha, mask, trigger);
   for (int k = 0; k < 4; ++k) values[k] = all[k];
 }
 
@@ -218,9 +227,9 @@ TIMING_INLINE void cellValueRow4At(int64_t in, int64_t out, int64_t row,
     const scalar_t* ra, const scalar_t* fa, const scalar_t* rs, const scalar_t* fs,
     const scalar_t* rc, const scalar_t* fc, TimingLutTable<scalar_t> rd,
     TimingLutTable<scalar_t> fd, TimingLutTable<scalar_t> rt, TimingLutTable<scalar_t> ft,
-    scalar_t* values, bool smooth, scalar_t alpha, int mask = 15) {
+    scalar_t* values, bool smooth, scalar_t alpha, int mask = 15, int64_t trigger = 0) {
   cellValueRow4AtLoad(in, out, row, sense, pins, ra, fa, rs, fs, rc[out], fc[out],
-      rd, fd, rt, ft, values, smooth, alpha, mask);
+      rd, fd, rt, ft, values, smooth, alpha, mask, trigger);
 }
 
 template <typename scalar_t>

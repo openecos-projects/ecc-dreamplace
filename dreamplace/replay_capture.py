@@ -1,5 +1,6 @@
 """Optional placement sampling; independent of plotting and of the ECC Python package."""
 
+import hashlib
 import itertools
 import json
 import logging
@@ -11,6 +12,12 @@ import numpy as np
 
 
 _aux_sequence = itertools.count()
+_failed_native_run = None
+_native_revision = 0
+
+
+def _compact_json(value):
+    return json.dumps(value, separators=(",", ":"), allow_nan=False)
 
 
 def _sanitize_metrics(summary):
@@ -29,15 +36,19 @@ def _sanitize_metrics(summary):
     return metrics
 
 
-def _write_aux_frame(directory, prefix, stamp, frame):
-    path = Path(directory) / f"{prefix}-{stamp}-{next(_aux_sequence)}.json"
+def _write_frame(path, *parts):
     temporary = path.with_suffix(".tmp")
     try:
-        temporary.write_text(json.dumps(frame, allow_nan=False), encoding="utf-8")
+        with temporary.open("w", encoding="utf-8") as stream:
+            stream.writelines(parts)
         temporary.replace(path)
     except Exception:
         temporary.unlink(missing_ok=True)
         raise
+
+
+def _aux_path(directory, prefix, stamp):
+    return Path(directory) / f"{prefix}-{stamp}-{next(_aux_sequence)}.json"
 
 
 class PlacementReplayCapture:
@@ -45,15 +56,27 @@ class PlacementReplayCapture:
         self.directory = Path(directory)
         self.start_ns = start_ns
         self.sequence = 0
+        self.iteration_samples = 0
+        self._last_snapshot = None
         self.interval = int(os.environ.get("ECC_REPLAY_SAMPLE_ITERATIONS", "30"))
-        if self.interval <= 0:
-            raise ValueError("Replay sampling interval must be positive")
+        self.max_iteration_samples = int(os.environ.get("ECC_REPLAY_MAX_ITERATION_SAMPLES", "20"))
+        if self.interval <= 0 or self.max_iteration_samples <= 0:
+            raise ValueError("Replay sampling interval and maximum must be positive")
 
-    def due(self, iteration):
-        return self.directory is not None and iteration % self.interval == 0
+    def __deepcopy__(self, memo):
+        # Sizing copies params, but all copies write to the same capture directory.
+        return self
+
+    def due(self, iteration, total_iterations=None):
+        stride = max(self.interval, (total_iterations or 0) // self.max_iteration_samples)
+        return (self.directory is not None and iteration > 0 and iteration % stride == 0
+                and self.iteration_samples < self.max_iteration_samples)
 
     def sample(self, params, placedb, pos, phase, iteration=None, committed=False, metrics=None):
         if self.directory is None:
+            return
+        optimizer_step = phase == "pre_optimizer_step"
+        if optimizer_step and (not iteration or self.iteration_samples >= self.max_iteration_samples):
             return
         try:
             elapsed = time.monotonic_ns() - self.start_ns
@@ -70,47 +93,60 @@ class PlacementReplayCapture:
             shift = params.shift_factor
             if not np.isfinite(scale) or scale <= 0:
                 raise ValueError("invalid placement scale")
-            x = np.rint(pos[:n] / scale + shift[0]).astype(np.int64)
-            y = np.rint(pos[n:2*n] / scale + shift[1]).astype(np.int64)
-            objects = {}
-            macro_mask = placedb.node_is_hard_macro
-            blockage_count = placedb.num_place_blockages
-            blockage_end = placedb.fixed_slice.stop
-            # Non-interacting terminals are IO ports, even if their LEF shape
-            # has nonzero area. They must never become instance lifetimes.
             instance_end = placedb.num_physical_nodes - getattr(placedb, "num_terminal_NIs", 0)
-            for i in range(instance_end):
-                # Solver obstacles are not design instances.
-                if blockage_end - blockage_count <= i < blockage_end:
-                    continue
-                raw = placedb.node_names[i]
-                name = raw.decode() if isinstance(raw, bytes) else str(raw)
-                is_macro = bool(macro_mask[i]) if macro_mask is not None and i < len(macro_mask) else False
-                if getattr(params, "macro_only", False) and not is_macro:
-                    continue
-                key = "inst:" + name
-                # pydb keeps original DBU master dimensions; optimization arrays
-                # may include padding, halos, or congestion inflation.
-                width, height = (int(np.rint(placedb.pydb.node_size_x[i])),
-                                 int(np.rint(placedb.pydb.node_size_y[i])))
-                if width <= 0 or height <= 0:
-                    continue
-                objects[key] = {"kind": "macro" if is_macro else "instance", "name": name,
-                                "bbox": [int(x[i]), int(y[i]), int(x[i])+width, int(y[i])+height], "placed": True}
-            # Keep the physical envelope available even when a flow starts at placement.
-            objects["die"] = {"kind": "die", "name": "placement region", "bbox": [
-                int(np.rint(placedb.xl/scale+shift[0])), int(np.rint(placedb.yl/scale+shift[1])),
-                int(np.rint(placedb.xh/scale+shift[0])), int(np.rint(placedb.yh/scale+shift[1]))]}
+            # Use the original master sizes, before padding or congestion inflation.
+            widths = np.rint(np.asarray(placedb.pydb.node_size_x)[:instance_end]).astype(np.int64)
+            heights = np.rint(np.asarray(placedb.pydb.node_size_y)[:instance_end]).astype(np.int64)
+            included = (widths > 0) & (heights > 0)
+            blockage_end = placedb.fixed_slice.stop
+            included[max(0, blockage_end - placedb.num_place_blockages):blockage_end] = False
+            macros = np.zeros(instance_end, dtype=bool)
+            if placedb.node_is_hard_macro is not None:
+                count = min(instance_end, len(placedb.node_is_hard_macro))
+                macros[:count] = placedb.node_is_hard_macro[:count]
             macro = bool(getattr(params, "macro_only", False))
-            frame = {"sequence": self.sequence, "elapsed_ns": elapsed, "scope": "macros" if macro else "instances",
+            if macro:
+                included &= macros
+            scope = "macros" if macro else "instances"
+
+            # A full-chip capture commonly includes every instance. Keep array views
+            # in that case, particularly for the fixed-width byte-string names.
+            selected = slice(None) if included.all() else included
+            x = np.rint(pos[:instance_end] / scale + shift[0]).astype(np.int64)
+            y = np.rint(pos[n:n + instance_end] / scale + shift[1]).astype(np.int64)
+            boxes = np.empty((np.count_nonzero(included), 4), dtype=np.int64)
+            boxes[:, 0] = x[selected]
+            boxes[:, 1] = y[selected]
+            np.add(boxes[:, 0], widths[selected], out=boxes[:, 2])
+            np.add(boxes[:, 1], heights[selected], out=boxes[:, 3])
+            die = np.rint(np.array([placedb.xl, placedb.yl, placedb.xh, placedb.yh]) / scale
+                          + [*shift, *shift]).astype(np.int64)
+            names = np.asarray(placedb.node_names)[:instance_end][selected]
+            kinds = macros[selected]
+            digest = hashlib.blake2b(boxes)
+            digest.update(die)
+            digest.update(np.ascontiguousarray(names))
+            digest.update(kinds)
+            # An intervening native transaction can replace the publisher's geometry.
+            snapshot = (scope, _native_revision, digest.digest())
+            if snapshot == self._last_snapshot:
+                return
+            objects = {}
+            for raw, is_macro, box in zip(names, kinds, boxes):
+                name = raw.decode() if isinstance(raw, bytes) else str(raw)
+                objects["inst:" + name] = {"kind": "macro" if is_macro else "instance",
+                                           "name": name, "bbox": box.tolist(), "placed": True}
+            objects["die"] = {"kind": "die", "name": "placement region", "bbox": die.tolist()}
+            frame = {"sequence": self.sequence, "elapsed_ns": elapsed, "scope": scope,
                      "phase": phase, "iteration": iteration,
                      "subflow": "save data" if committed else ("macro placement" if macro else "run placement"),
                      "state_domain": "native_committed" if committed else "algorithm_state",
                      "objects": objects, "metrics": {"sampled_instances": len(objects)-1, **(metrics or {})}}
             path = self.directory / f"dp-{self.sequence:06d}.json"
-            temporary = path.with_suffix(".tmp")
-            temporary.write_text(json.dumps(frame, allow_nan=False), encoding="utf-8")
-            temporary.replace(path)
+            _write_frame(path, _compact_json(frame))
+            self._last_snapshot = snapshot
+            if optimizer_step:
+                self.iteration_samples += 1
             self.sequence += 1
         except Exception:
             logging.exception("Replay sampling disabled after capture failure")
@@ -138,16 +174,17 @@ def capture(params, placedb, pos, phase, iteration=None, committed=False):
         recorder.sample(params, placedb, pos, phase, iteration, committed)
 
 
-def due(params, iteration):
+def due(params, iteration, total_iterations=None):
     recorder = getattr(params, "_replay_capture", None)
-    return recorder is not None and recorder.due(iteration)
+    return recorder is not None and recorder.due(iteration, total_iterations)
 
 
 def capture_native_backend(raw_db, phase, metrics=None):
     """Capture accepted native master/topology transactions without virtual positions."""
+    global _failed_native_run, _native_revision
     directory = os.environ.get("ECC_REPLAY_CAPTURE_DIR")
     start = os.environ.get("ECC_REPLAY_START_NS")
-    if not directory or not start:
+    if not directory or not start or (directory, start) == _failed_native_run:
         return
     try:
         start_ns = int(start)
@@ -157,12 +194,17 @@ def capture_native_backend(raw_db, phase, metrics=None):
         stamp = time.monotonic_ns()
         module = raw_db.module
         api = getattr(module, "ecc", module)
-        objects = json.loads(api.replay_geometry())
+        geometry = api.replay_geometry().strip()
+        if not (geometry.startswith("{") and geometry.endswith("}")):
+            raise ValueError("Native replay geometry must be a JSON object")
         frame = {"sequence": stamp, "elapsed_ns": stamp - start_ns,
                  "phase": phase, "subflow": "native commit", "state_domain": "native_committed",
-                 "objects": objects, "metrics": _sanitize_metrics(metrics)}
-        _write_aux_frame(directory, "dp-native", stamp, frame)
+                 "metrics": _sanitize_metrics(metrics)}
+        _write_frame(_aux_path(directory, "dp-native", stamp),
+                     _compact_json(frame)[:-1], ',"objects":', geometry, "}")
+        _native_revision += 1
     except Exception:
+        _failed_native_run = (directory, start)
         logging.exception("Native optimization Replay capture failed")
         try:
             (Path(directory) / "error.json").write_text('{"error":"native optimization capture failed"}')
@@ -184,10 +226,11 @@ def capture_decision(params, phase, summary):
         frame = {"sequence": stamp, "elapsed_ns": stamp - recorder.start_ns,
                  "phase": phase, "subflow": "optimization decisions", "scope": "patch",
                  "state_domain": "analysis_state", "objects": {}, "metrics": scalar}
-        _write_aux_frame(recorder.directory, "decision", stamp, frame)
+        _write_frame(_aux_path(recorder.directory, "decision", stamp), _compact_json(frame))
     except Exception:
         logging.exception("Replay decision capture failed")
         try:
             (recorder.directory / "error.json").write_text('{"error":"decision capture failed"}')
         except OSError:
             logging.exception("Cannot write Replay failure marker")
+        recorder.directory = None

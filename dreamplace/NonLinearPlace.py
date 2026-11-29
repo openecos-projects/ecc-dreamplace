@@ -5013,7 +5013,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                     _profile_t = profile_now()
                     plot_interval = int(getattr(params, "plot_interval", 30) or 30)
                     should_plot_interval = plot_interval > 0 and iteration % plot_interval == 0
-                    replay_due = replay_sample_due(params, iteration)
+                    replay_due = replay_sample_due(params, iteration, global_place_params["iteration"])
                     if (params.plot_flag and (should_plot_interval or iteration == 999)) or replay_due:
                         cur_pos = self.pos[0].data.clone().cpu().numpy()
                         if replay_due:

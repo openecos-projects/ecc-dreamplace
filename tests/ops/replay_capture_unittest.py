@@ -1,4 +1,5 @@
 """Coordinate capture tests; no CUDA, solver, or rasterization is required."""
+import copy
 import json
 import os
 import tempfile
@@ -13,6 +14,125 @@ from dreamplace.replay_capture import PlacementReplayCapture, capture_decision, 
 
 
 class ReplayCaptureTest(unittest.TestCase):
+    def make_placement(self, directory):
+        recorder = PlacementReplayCapture(directory, 10)
+        params = SimpleNamespace(scale_factor=1, shift_factor=[0, 0], _replay_capture=recorder)
+        db = SimpleNamespace(num_physical_nodes=1, node_names=[b'a'], node_is_hard_macro=[True],
+                             num_place_blockages=0, fixed_slice=slice(1, 1),
+                             pydb=SimpleNamespace(node_size_x=[3.5], node_size_y=[2.5]),
+                             xl=0, yl=0, xh=100, yh=100)
+        return recorder, params, db
+
+    def test_deepcopy_shares_sequence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder, params, db = self.make_placement(tmp)
+            copied = copy.deepcopy(params)
+            self.assertIs(copied._replay_capture, recorder)
+            for x, owner in enumerate((params, copied, params)):
+                owner._replay_capture.sample(owner, db, [x, 0], "placement")
+            for x in range(3):
+                frame = json.loads((Path(tmp) / f"dp-{x:06d}.json").read_text())
+                self.assertEqual(frame["sequence"], x)
+                self.assertEqual(frame["objects"]["inst:a"]["bbox"], [x, 0, x + 4, 2])
+
+    def test_optimizer_stride_and_hard_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "ECC_REPLAY_SAMPLE_ITERATIONS": "2", "ECC_REPLAY_MAX_ITERATION_SAMPLES": "7",
+        }):
+            recorder, params, db = self.make_placement(tmp)
+            self.assertFalse(recorder.due(0))
+            recorder.sample(params, db, [0, 0], "pre_optimizer_step", iteration=0)
+            self.assertEqual(recorder.sequence, 0)
+            self.assertTrue(recorder.due(2))
+            self.assertFalse(recorder.due(2, 701))
+            for i in range(1, 2300):
+                if recorder.due(i, 701):
+                    recorder.sample(params, db, [i, 0], "pre_optimizer_step", iteration=i)
+            recorder.sample(params, db, [2300, 0], "pre_optimizer_step", iteration=2300)
+            recorder.sample(params, db, [2301, 0], "placement_end")
+            frames = [json.loads(p.read_text()) for p in sorted(Path(tmp).glob("dp-*.json"))]
+            self.assertEqual([f["iteration"] for f in frames[:-1]], list(range(100, 701, 100)))
+            self.assertEqual(frames[-1]["phase"], "placement_end")
+
+    def test_default_and_invalid_iteration_cap(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ):
+            os.environ.pop("ECC_REPLAY_MAX_ITERATION_SAMPLES", None)
+            self.assertEqual(PlacementReplayCapture(tmp, 10).max_iteration_samples, 20)
+            for invalid in ("0", "-1", "1.5"):
+                with self.subTest(value=invalid), self.assertRaises(ValueError):
+                    os.environ["ECC_REPLAY_MAX_ITERATION_SAMPLES"] = invalid
+                    PlacementReplayCapture(tmp, 10)
+
+    def test_only_consecutive_equal_snapshots_in_same_scope_are_suppressed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder, params, db = self.make_placement(tmp)
+            for x in (1.1, 1.2, 2, 1):
+                recorder.sample(params, db, [x, 0], "placement")
+            params.macro_only = True
+            recorder.sample(params, db, [1, 0], "macro")
+            db.pydb.node_size_x[0] = 5
+            recorder.sample(params, db, [1, 0], "resized")
+            frames = [json.loads(p.read_text()) for p in sorted(Path(tmp).glob("dp-*.json"))]
+            self.assertEqual([f["objects"]["inst:a"]["bbox"][0] for f in frames], [1, 2, 1, 1, 1])
+            self.assertEqual([f["scope"] for f in frames], ["instances"] * 3 + ["macros"] * 2)
+
+    def test_native_payload_is_spliced_verbatim(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10",
+        }):
+            payload = '{ "inst:a" : {"name":"brace }"} }'
+            raw_db = SimpleNamespace(module=SimpleNamespace(replay_geometry=lambda: " " + payload + "\n"))
+            with patch("dreamplace.replay_capture.json.loads", side_effect=AssertionError) as loads:
+                capture_native_backend(raw_db, 'phase "a"')
+                loads.assert_not_called()
+            serialized = next(Path(tmp).glob("dp-native-*.json")).read_text()
+            self.assertIn(payload, serialized)
+            frame = json.loads(serialized)
+            self.assertEqual(frame["phase"], 'phase "a"')
+            self.assertEqual(frame["objects"], json.loads(payload))
+
+    def test_native_frame_interrupts_placement_deduplication(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+            "ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10",
+        }):
+            recorder, params, db = self.make_placement(tmp)
+            recorder.sample(params, db, [0, 0], "placement")
+            raw_db = SimpleNamespace(module=SimpleNamespace(replay_geometry=lambda: "{}"))
+            capture_native_backend(raw_db, "native_commit")
+            recorder.sample(params, db, [0, 0], "placement_end")
+            self.assertTrue((Path(tmp) / "dp-000001.json").is_file())
+
+    def test_native_capture_rejects_non_object_payload(self):
+        for payload in ("[]", "{", "}", ""):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp, patch.dict(
+                os.environ, {"ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10"},
+            ):
+                raw_db = SimpleNamespace(module=SimpleNamespace(replay_geometry=lambda: payload))
+                with self.assertLogs(level="ERROR"):
+                    capture_native_backend(raw_db, "native_commit")
+                self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "error.json"])
+
+    def test_failed_writes_stop_and_remove_temporary(self):
+        for kind in ("sample", "decision", "native"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10",
+            }), patch.object(Path, "replace", side_effect=OSError) as replace:
+                recorder, params, db = self.make_placement(tmp)
+                raw = Mock()
+                raw.module.ecc.replay_geometry.return_value = "{}"
+                with self.assertLogs(level="ERROR"):
+                    for _ in range(2):
+                        if kind == "sample":
+                            recorder.sample(params, db, [0, 0], "placement")
+                        elif kind == "decision":
+                            capture_decision(params, "decision", {})
+                        else:
+                            capture_native_backend(raw, "commit")
+                replace.assert_called_once()
+                self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "error.json"])
+                if kind == "native":
+                    raw.module.ecc.replay_geometry.assert_called_once()
+
     def test_native_capture_requires_valid_start(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"ECC_REPLAY_CAPTURE_DIR": tmp}):
             raw_db = Mock()
@@ -47,13 +167,6 @@ class ReplayCaptureTest(unittest.TestCase):
                 self.assertEqual(by_phase, {"first": {**expected, **extra}, "second": {}})
                 self.assertIs(by_phase["first"]["accepted"], True)
             self.assertEqual(len(list(Path(tmp).iterdir())), 4)
-
-    def test_failed_aux_replace_removes_temporary(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(Path, "replace", side_effect=OSError):
-            params = SimpleNamespace(_replay_capture=PlacementReplayCapture(tmp, 10))
-            with self.assertLogs(level="ERROR"):
-                capture_decision(params, "decision", {})
-            self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "error.json"])
 
     def test_apply_uses_native_refresh_geometry_after_sizing(self):
         from dreamplace.macroPlaceDB import MacroPlaceDB
@@ -113,13 +226,17 @@ class ReplayCaptureTest(unittest.TestCase):
                                  xl=0, yl=0, xh=100, yh=100)
             capture.sample(params, db, np.array([5, 10, 999, 15, 20, 999]), 'iteration')
             capture.sample(params, db, np.array([5, 10, 15, 20]), 'writeback', committed=True)
+            self.assertEqual(capture.sequence, 1)
+            capture.sample(params, db, np.array([6, 10, 15, 20]), 'writeback', committed=True)
             frames = [json.loads(p.read_text()) for p in sorted(Path(tmp).glob('*.json'))]
             expected = {
                 'inst:a': {'kind': 'instance', 'name': 'a', 'bbox': [110, 230, 120, 250], 'placed': True},
                 'inst:m': {'kind': 'macro', 'name': 'm', 'bbox': [120, 240, 160, 290], 'placed': True},
                 'die': {'kind': 'die', 'name': 'placement region', 'bbox': [100, 200, 300, 400]},
             }
-            self.assertEqual([frame['objects'] for frame in frames], [expected, expected])
+            self.assertEqual(frames[0]['objects'], expected)
+            expected['inst:a']['bbox'] = [112, 230, 122, 250]
+            self.assertEqual(frames[1]['objects'], expected)
             self.assertLessEqual(frames[0]['elapsed_ns'], frames[1]['elapsed_ns'])
             self.assertEqual(frames[1]['state_domain'], 'native_committed')
 

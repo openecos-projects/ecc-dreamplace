@@ -2196,12 +2196,13 @@ class BasicPlace(nn.Module):
         pos_gl_list = []
 
         def build_legalization_op(pos):
+            from dreamplace.replay_capture import capture
+
             for i in range(len(placedb.regions) + 1):
                 pos, pos_ml, pos_gl = legal_ops[i][0](pos)
-                from dreamplace.replay_capture import capture
-                capture(params, placedb, pos, "fence_greedy_%d" % i)
                 pos_ml_list.append(pos_ml)
                 pos_gl_list.append(pos_gl)
+            capture(params, placedb, pos, "fence_greedy")
             legal = self.op_collections.legality_check_op(pos)
             if not legal:
                 logging.error("legality check failed in greedy legalization")
@@ -2210,7 +2211,7 @@ class BasicPlace(nn.Module):
                 # start abacus legalizer
                 for i in range(len(placedb.regions) + 1):
                     pos = legal_ops[i][1](pos, pos_ml_list[i], pos_gl_list[i])
-                    capture(params, placedb, pos, "fence_abacus_%d" % i)
+                capture(params, placedb, pos, "fence_abacus")
             return pos
 
         def build_individual_legalization_ops(pos, region_id):

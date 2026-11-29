@@ -104,11 +104,12 @@ __global__ void compute_cost_matrix_kernel(DetailedPlaceDBType db, IndependentSe
             typename DetailedPlaceDBType::type target_x = db.x[pos_id]; 
             typename DetailedPlaceDBType::type target_y = db.y[pos_id]; 
             auto const& target_space = state.spaces[pos_id];
-            int target_hpwl = 0; 
+            double target_hpwl = 0.0; 
             if (adjust_pos(target_x, node_width, target_space))
             {
-                // consider FENCE region 
-                if (db.num_regions && !db.inside_fence(node_id, target_x, target_y))
+                // consider FENCE region and displacement limit
+                if ((db.num_regions && !db.inside_fence(node_id, target_x, target_y)) ||
+                    !db.within_displacement(node_id, target_x, target_y))
                 {
                     cost = BIG_NEGATIVE; // as a marker for post processing 
                 }
@@ -137,16 +138,15 @@ __global__ void compute_cost_matrix_kernel(DetailedPlaceDBType db, IndependentSe
                             typename DetailedPlaceDBType::type bxh = max(box.xh, xxl);
                             typename DetailedPlaceDBType::type byl = min(box.yl, yyl);
                             typename DetailedPlaceDBType::type byh = max(box.yh, yyl);
-                            target_hpwl += (bxh-bxl) + (byh-byl); 
+                            target_hpwl += (double)db.net_weight(net_id) * ((double)(bxh-bxl) + (double)(byh-byl)); 
                         }
                     }
                     //target_hpwl = target_hpwl*db.row_height + (abs(target_x-node_x) + abs(target_y-node_y));
                     // row major 
 #ifdef DEBUG
                     assert(state.set_size*j + k >= 0 && state.set_size*j + k < state.cost_matrix_size);
-                    assert(state.large_number > target_hpwl);
 #endif
-                    cost = target_hpwl; 
+                    cost = (int)llround(target_hpwl); 
                 }
             }
             else 

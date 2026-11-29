@@ -259,7 +259,7 @@ T compute_pair_hpwl_general(const DetailedPlaceDB<T>& db,
           box.yh = std::max(box.yh, yyl);
         }
       }
-      cost += (box.xh - box.xl + box.yh - box.yl);
+      cost += db.net_weight(net_id) * (box.xh - box.xl + box.yh - box.yl);
     }
   }
   return cost;
@@ -274,12 +274,16 @@ void compute_candidate_cost(const DetailedPlaceDB<T>& db, SwapState<T>& state) {
       auto& cand = candidates[j];
       if (cand.node_id[0] < db.num_movable_nodes &&
           cand.node_id[1] < db.num_movable_nodes) {
-        // consider FENCE region
-        if (db.num_regions &&
-            (!db.inside_fence(cand.node_id[0], cand.node_xl[0][1],
-                              cand.node_yl[0][1]) ||
-             !db.inside_fence(cand.node_id[1], cand.node_xl[1][1],
-                              cand.node_yl[1][1]))) {
+        // consider FENCE region and displacement limit
+        if ((db.num_regions &&
+             (!db.inside_fence(cand.node_id[0], cand.node_xl[0][1],
+                               cand.node_yl[0][1]) ||
+              !db.inside_fence(cand.node_id[1], cand.node_xl[1][1],
+                               cand.node_yl[1][1]))) ||
+            !db.within_displacement(cand.node_id[0], cand.node_xl[0][1],
+                                    cand.node_yl[0][1]) ||
+            !db.within_displacement(cand.node_id[1], cand.node_xl[1][1],
+                                    cand.node_yl[1][1])) {
           cand.cost = std::numeric_limits<T>::max();
         } else {
           cand.cost = -compute_pair_hpwl_general(
@@ -534,7 +538,7 @@ T compute_total_hpwl(const DetailedPlaceDB<T>& db, const SwapState<T>& state,
                      const T* x, const T* y, T* net_hpwls) {
 #pragma omp parallel for num_threads(state.num_threads)
   for (int i = 0; i < db.num_nets; ++i) {
-    net_hpwls[i] = db.compute_net_hpwl(i);
+    net_hpwls[i] = db.compute_net_weighted_hpwl(i);
   }
   T hpwl = 0;
   // I found OpenMP reduction cannot guarantee run-to-run determinism
@@ -646,7 +650,8 @@ at::Tensor global_swap_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
-    int batch_size, int max_iters) {
+    int batch_size, int max_iters, at::Tensor net_weights,
+    at::Tensor node_max_disp) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -660,8 +665,9 @@ at::Tensor global_swap_forward(
         flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
         flat_net2pin_start_map, pin2net_map, flat_node2pin_map,
         flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
-        net_mask, xl, yl, xh, yh, site_width, row_height, num_bins_x,
-        num_bins_y, num_movable_nodes, num_terminal_NIs, num_filler_nodes);
+        net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
+        num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
+        num_filler_nodes, node_max_disp);
     globalSwapCPULauncher(db, batch_size, max_iters, at::get_num_threads());
   });
 

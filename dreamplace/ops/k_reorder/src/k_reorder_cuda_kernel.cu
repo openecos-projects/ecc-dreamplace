@@ -186,7 +186,7 @@ inline __device__ typename DetailedPlaceDBType::type compute_instance_hpwl(
           bxl = min(bxl, other_node_xl);
           bxh = max(bxh, other_node_xl);
         }
-        cost += bxh - bxl;
+        cost += db.net_weight(net_id) * (bxh - bxl);
       }
     }
   }
@@ -349,6 +349,18 @@ __global__ void compute_reorder_hpwl(DetailedPlaceDBType db, StateType state,
           }
         }
       }
+      if (cost == 0 && db.node_max_disp != nullptr) {
+        for (int idx = 0; idx < K; ++idx) {
+          int node_id = row2nodes[idx];
+          int permuted_offset = permutation[idx];
+          T node_xl = target_x[permuted_offset];
+          T node_yl = db.y[node_id];
+          if (!db.within_displacement(node_id, node_xl, node_yl)) {
+            cost = cuda::numeric_limits<T>::max();
+            break;
+          }
+        }
+      }
       if (cost == 0) {
         auto instance_nets =
             state.instance_nets + inst_id * MAX_NUM_NETS_PER_INSTANCE;
@@ -368,7 +380,7 @@ __global__ void compute_reorder_hpwl(DetailedPlaceDBType db, StateType state,
               bxh = max(bxh, other_node_xl);
             }
           }
-          cost += bxh - bxl;
+          cost += db.net_weight(instance_net.net_id) * (bxh - bxl);
         }
       }
       state.costs[i] = cost;

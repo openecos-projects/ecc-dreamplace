@@ -475,6 +475,30 @@
         "description": "whether use internal detailed placement",
         "default": 1
     },
+    "detailed_place_timing_weight_flag": {
+        "description": "whether to weight nets by post-legalization timing criticality during detailed placement",
+        "default": 1
+    },
+    "detailed_place_net_weight_max": {
+        "description": "maximum net weight assigned to worst-slack nets during timing-driven detailed placement",
+        "default": 10.0
+    },
+    "detailed_place_net_weight_exponent": {
+        "description": "criticality exponent for timing-driven detailed placement net weights",
+        "default": 2.0
+    },
+    "detailed_place_net_weight_slack_margin_ratio": {
+        "description": "positive slack protection margin ratio relative to |WNS| during timing-driven detailed placement",
+        "default": 0.05
+    },
+    "detailed_place_critical_max_disp_rows": {
+        "description": "maximum Manhattan displacement in row heights per DP pass for cells incident to timing-weighted nets; negative disables the displacement bound and 0 locks critical cells in place",
+        "default": 6.0
+    },
+    "detailed_place_lock_clock_tree_flag": {
+        "description": "whether to lock movable clock-tree driver cells (e.g. CTS buffers/inverters/ICGs) at zero displacement during timing-driven detailed placement",
+        "default": 1
+    },
     "stop_overflow": {
         "description": "stopping criteria, consider stop when the overflow reaches to a ratio",
         "default": 0.1

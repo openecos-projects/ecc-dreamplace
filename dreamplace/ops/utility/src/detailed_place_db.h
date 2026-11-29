@@ -53,6 +53,8 @@ struct DetailedPlaceDB {
   const T* pin_offset_x;
   const T* pin_offset_y;
   const unsigned char* net_mask;
+  const T* net_weights = nullptr;
+  const T* node_max_disp = nullptr;
   T xl;
   T yl;
   T xh;
@@ -144,39 +146,152 @@ struct DetailedPlaceDB {
     space.xh = floorDiv(space.xh - xl, site_width) * site_width + xl;
     return space;
   }
-  /// @brief compute optimal region for a cell
-  /// The method to compute optimal region ignores the pin offsets of the target
-  /// cell. If we want to consider the pin offsets, there may not be feasible
-  /// box for the optimal region. Thus, this is just an approximate optimal
-  /// region. When using the optimal region, one needs to refer to the center of
-  /// the cell to the region, or the region completely covers the entire cell.
+  inline T net_weight(int net_id) const {
+    return (net_weights != nullptr) ? net_weights[net_id] : (T)1;
+  }
+  inline bool within_displacement(int node_id, T target_x, T target_y) const {
+    if (node_max_disp == nullptr) {
+      return true;
+    }
+    T limit = node_max_disp[node_id];
+    if (limit < (T)0) {
+      return true;
+    }
+    return (std::abs(target_x - init_x[node_id]) +
+            std::abs(target_y - init_y[node_id])) <= limit;
+  }
+  /// @brief compute weighted optimal region for a cell (Goto / FastDP weighted median)
+  /// When net_weights is null, preserves the original bounding-box optimal region.
+  /// When net_weights is provided, computes the exact weighted median interval
+  /// minimizing sum_e w_e * HPWL(e) over incident unmasked nets.
   Box<T> compute_optimal_region(int node_id) const {
-    Box<T> box(std::numeric_limits<T>::max(), std::numeric_limits<T>::max(),
-               -std::numeric_limits<T>::max(), -std::numeric_limits<T>::max());
+    if (net_weights == nullptr) {
+      Box<T> box(std::numeric_limits<T>::max(), std::numeric_limits<T>::max(),
+                 -std::numeric_limits<T>::max(), -std::numeric_limits<T>::max());
+      for (int node2pin_id = flat_node2pin_start_map[node_id];
+           node2pin_id < flat_node2pin_start_map[node_id + 1]; ++node2pin_id) {
+        int node_pin_id = flat_node2pin_map[node2pin_id];
+        int net_id = pin2net_map[node_pin_id];
+        if (net_mask[net_id]) {
+          for (int net2pin_id = flat_net2pin_start_map[net_id];
+               net2pin_id < flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
+            int net_pin_id = flat_net2pin_map[net2pin_id];
+            int other_node_id = pin2node_map[net_pin_id];
+            if (node_id != other_node_id) {
+              box.xl =
+                  std::min(box.xl, x[other_node_id] + pin_offset_x[net_pin_id]);
+              box.xh =
+                  std::max(box.xh, x[other_node_id] + pin_offset_x[net_pin_id]);
+              box.yl =
+                  std::min(box.yl, y[other_node_id] + pin_offset_y[net_pin_id]);
+              box.yh =
+                  std::max(box.yh, y[other_node_id] + pin_offset_y[net_pin_id]);
+            }
+          }
+        }
+      }
+      shift_box_to_layout(box);
+      return box;
+    }
+
+    constexpr int kMaxOptEndpoints = 128;
+    struct WeightedCoord {
+      T coord;
+      T weight;
+    };
+    WeightedCoord xs[kMaxOptEndpoints];
+    WeightedCoord ys[kMaxOptEndpoints];
+    int n_pts = 0;
+    T total_w = 0;
+    bool overflow = false;
+
     for (int node2pin_id = flat_node2pin_start_map[node_id];
          node2pin_id < flat_node2pin_start_map[node_id + 1]; ++node2pin_id) {
       int node_pin_id = flat_node2pin_map[node2pin_id];
       int net_id = pin2net_map[node_pin_id];
-      if (net_mask[net_id]) {
-        for (int net2pin_id = flat_net2pin_start_map[net_id];
-             net2pin_id < flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
-          int net_pin_id = flat_net2pin_map[net2pin_id];
-          int other_node_id = pin2node_map[net_pin_id];
-          if (node_id != other_node_id) {
-            box.xl =
-                std::min(box.xl, x[other_node_id] + pin_offset_x[net_pin_id]);
-            box.xh =
-                std::max(box.xh, x[other_node_id] + pin_offset_x[net_pin_id]);
-            box.yl =
-                std::min(box.yl, y[other_node_id] + pin_offset_y[net_pin_id]);
-            box.yh =
-                std::max(box.yh, y[other_node_id] + pin_offset_y[net_pin_id]);
-          }
+      if (!net_mask[net_id]) {
+        continue;
+      }
+      T w = net_weights[net_id];
+      if (w <= (T)0) {
+        continue;
+      }
+      T nxl = std::numeric_limits<T>::max();
+      T nxh = -std::numeric_limits<T>::max();
+      T nyl = std::numeric_limits<T>::max();
+      T nyh = -std::numeric_limits<T>::max();
+      bool has_other = false;
+      for (int net2pin_id = flat_net2pin_start_map[net_id];
+           net2pin_id < flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
+        int net_pin_id = flat_net2pin_map[net2pin_id];
+        int other_node_id = pin2node_map[net_pin_id];
+        if (node_id != other_node_id) {
+          T px = x[other_node_id] + pin_offset_x[net_pin_id];
+          T py = y[other_node_id] + pin_offset_y[net_pin_id];
+          nxl = std::min(nxl, px);
+          nxh = std::max(nxh, px);
+          nyl = std::min(nyl, py);
+          nyh = std::max(nyh, py);
+          has_other = true;
         }
       }
+      if (!has_other) {
+        continue;
+      }
+      if (n_pts + 2 > kMaxOptEndpoints) {
+        overflow = true;
+        break;
+      }
+      xs[n_pts] = {nxl, w};
+      xs[n_pts + 1] = {nxh, w};
+      ys[n_pts] = {nyl, w};
+      ys[n_pts + 1] = {nyh, w};
+      n_pts += 2;
+      total_w += w;
     }
-    shift_box_to_layout(box);
 
+    if (n_pts == 0 || overflow) {
+      // Fallback to weighted centroid / current cell box
+      Box<T> box(x[node_id], y[node_id], x[node_id] + node_size_x[node_id],
+                 y[node_id] + node_size_y[node_id]);
+      shift_box_to_layout(box);
+      return box;
+    }
+
+    auto weighted_median_interval = [&](WeightedCoord* pts, int count, T half_w,
+                                        T& out_l, T& out_h) {
+      // Insertion sort (count <= 128, typically 4..16)
+      for (int i = 1; i < count; ++i) {
+        WeightedCoord key = pts[i];
+        int j = i - 1;
+        while (j >= 0 && pts[j].coord > key.coord) {
+          pts[j + 1] = pts[j];
+          --j;
+        }
+        pts[j + 1] = key;
+      }
+      T acc = 0;
+      int idx_l = 0;
+      for (int i = 0; i < count; ++i) {
+        acc += pts[i].weight;
+        if (acc >= half_w) {
+          idx_l = i;
+          break;
+        }
+      }
+      out_l = pts[idx_l].coord;
+      int idx_h = idx_l;
+      while (idx_h + 1 < count && acc <= half_w) {
+        ++idx_h;
+        acc += pts[idx_h].weight;
+      }
+      out_h = pts[idx_h].coord;
+    };
+
+    Box<T> box;
+    weighted_median_interval(xs, n_pts, total_w, box.xl, box.xh);
+    weighted_median_interval(ys, n_pts, total_w, box.yl, box.yh);
+    shift_box_to_layout(box);
     return box;
   }
   /// @brief compute HPWL for a net
@@ -198,6 +313,10 @@ struct DetailedPlaceDB {
     }
     return (box.xh - box.xl) + (box.yh - box.yl);
   }
+  /// @brief compute weighted HPWL for a net
+  T compute_net_weighted_hpwl(int net_id) const {
+    return net_weight(net_id) * compute_net_hpwl(net_id);
+  }
   /// @brief compute HPWL for all nets
   T compute_total_hpwl() const {
     // dreamplacePrint(kDEBUG, "start compute_total_hpwl\n");
@@ -207,6 +326,14 @@ struct DetailedPlaceDB {
       { total_hpwl += compute_net_hpwl(net_id); }
     }
     // dreamplacePrint(kDEBUG, "end compute_total_hpwl\n");
+    return total_hpwl;
+  }
+  /// @brief compute weighted HPWL for all nets
+  T compute_total_weighted_hpwl() const {
+    T total_hpwl = 0;
+    for (int net_id = 0; net_id < num_nets; ++net_id) {
+      total_hpwl += compute_net_weighted_hpwl(net_id);
+    }
     return total_hpwl;
   }
   /// @brief distribute cells to rows

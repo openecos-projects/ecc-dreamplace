@@ -2589,7 +2589,7 @@ class BasicPlace(nn.Module):
             algorithm='concurrent')
 
         # wirelength for position
-        def build_detailed_placement_op(pos):
+        def build_detailed_placement_op(pos, net_weights=None, node_max_disp=None, net_weights_fn=None):
             logging.info("Start ABCDPlace for refinement")
 
             if placedb.num_movable_nodes < 2:
@@ -2631,24 +2631,34 @@ class BasicPlace(nn.Module):
                 logging.info("Use scale factor %g (1/%d) for detailed placement" %
                              (scale_factor, target_inv_scale_factor))
 
+            def _resolve_guidance(cur_pos, stage_label):
+                if net_weights_fn is not None:
+                    res = net_weights_fn(cur_pos, stage_label)
+                    if isinstance(res, tuple):
+                        return res[0], res[1]
+                    return res, node_max_disp
+                return net_weights, node_max_disp
+
             for i in range(1):
-                pos1 = kr(pos1, scale_factor)
+                cur_weights, cur_max_disp = _resolve_guidance(pos1, f"iter{i}_pre_kr_ism")
+                pos1 = kr(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("K-Reorder legal flag = %d" % (legal))
                 if not legal:
                     return pos1
-                pos1 = ism(pos1, scale_factor)
+                pos1 = ism(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("Independent set matching legal flag = %d" %
                              (legal))
                 if not legal:
                     return pos1
-                pos1 = gs(pos1, scale_factor)
+                cur_weights, cur_max_disp = _resolve_guidance(pos1, f"iter{i}_pre_gs_kr")
+                pos1 = gs(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("Global swap legal flag = %d" % (legal))
                 if not legal:
                     return pos1
-                pos1 = kr(pos1, scale_factor)
+                pos1 = kr(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("K-Reorder legal flag = %d" % (legal))
                 if not legal:

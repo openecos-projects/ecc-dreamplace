@@ -33,7 +33,8 @@ at::Tensor independent_set_matching_cuda_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
-    int batch_size, int set_size, int max_iters) {
+    int batch_size, int set_size, int max_iters, at::Tensor net_weights,
+    at::Tensor node_max_disp) {
   CHECK_FLAT_CUDA(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -48,8 +49,9 @@ at::Tensor independent_set_matching_cuda_forward(
             flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
             flat_net2pin_start_map, pin2net_map, flat_node2pin_map,
             flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
-            net_mask, xl, yl, xh, yh, site_width, row_height, num_bins_x,
-            num_bins_y, num_movable_nodes, num_terminal_NIs, num_filler_nodes);
+            net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
+            num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
+            num_filler_nodes, node_max_disp);
         independentSetMatchingCUDALauncher(db, batch_size, set_size, max_iters,
                                            at::get_num_threads());
       });

@@ -9,6 +9,7 @@
 #include <iostream>
 #include <cstring>
 #include <cassert>
+#include <limits>
 
 DREAMPLACE_BEGIN_NAMESPACE
 
@@ -17,6 +18,12 @@ DREAMPLACE_BEGIN_NAMESPACE
 #define AUCTION_FACTOR  0.1
 #define AUCTION_MAX_ITERS 9999
 #define BIG_NEGATIVE -9999999
+
+template <typename T>
+inline constexpr T auction_big_negative()
+{
+    return (std::numeric_limits<T>::lowest() / 4);
+}
 
 /// @return 1 if found a solution 
 template <typename T>
@@ -50,16 +57,16 @@ int run_auction(
         allocate_flag = true; 
     }
 
-    int   *data           = data_ptr;
+    T     *data           = data_ptr;
     int   *person2item    = person2item_ptr;
     int   *item2person    = item2person_ptr;
-    int   *prices         = prices_ptr;
+    T     *prices         = prices_ptr;
     int   *sbids          = sbids_ptr;
-    int   *bids           = bids_ptr;
+    T     *bids           = bids_ptr;
     int  num_assigned = 0; 
 
     for(int i = 0; i < num_nodes; i++) {
-        prices[i] = 0.0;
+        prices[i] = 0;
         person2item[i] = -1;
     }
 
@@ -68,6 +75,7 @@ int run_auction(
 
     float auction_eps = auction_max_eps;
     int counter = 0;
+    const T kBigNeg = auction_big_negative<T>();
     while(auction_eps >= auction_min_eps && counter < auction_max_iters) {
         for(int i = 0; i < num_nodes; i++) {
             person2item[i] = -1;
@@ -85,10 +93,10 @@ int run_auction(
             // #pragma omp parallel for num_threads(1)
             for(int i = 0; i < num_nodes; i++) {
                 if(person2item[i] == -1) {
-                    T top1_val = BIG_NEGATIVE; 
-                    T top2_val = BIG_NEGATIVE; 
-                    int top1_col = BIG_NEGATIVE; 
-                    T tmp_val = BIG_NEGATIVE;
+                    T top1_val = kBigNeg; 
+                    T top2_val = kBigNeg; 
+                    int top1_col = -1; 
+                    T tmp_val = kBigNeg;
 
                     for (int col = 0; col < num_nodes; col++)
                     {
@@ -109,11 +117,15 @@ int run_auction(
                             top2_val = tmp_val;
                         }
                     }
-                    if (top2_val == BIG_NEGATIVE)
+                    if (top1_col < 0)
+                    {
+                        continue;
+                    }
+                    if (top2_val == kBigNeg)
                     {
                         top2_val = top1_val;
                     }
-                    T bid = top1_val - top2_val + auction_eps;
+                    T bid = top1_val - top2_val + static_cast<T>(auction_eps);
                     bids[num_nodes * top1_col + i] = bid;
                     sbids[top1_col] = 1; 
                 }
@@ -221,7 +233,7 @@ class AuctionAlgorithmCPULauncher
                     {
                         int idx = n*row+col;
                         T c = cost[idx]; 
-                        m_matrix[idx] = (c < skip_threshold)? max_cost-c : BIG_NEGATIVE;
+                        m_matrix[idx] = (c < skip_threshold)? max_cost-c : auction_big_negative<T>();
                     }
                 }
             }

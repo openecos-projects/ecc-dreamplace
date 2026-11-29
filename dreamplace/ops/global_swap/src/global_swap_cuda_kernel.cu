@@ -152,6 +152,7 @@ inline __device__ T compute_pair_hpwl_general(
     const int* __restrict__ flat_node2pin_map,
     const int* __restrict__ pin2net_map, const T xh, const T yh, const T xl,
     const T yl, const unsigned char* __restrict__ net_mask,
+    const T* __restrict__ net_weights,
     const int* __restrict__ flat_net2pin_start_map,
     const int* __restrict__ flat_net2pin_map,
     const int* __restrict__ pin2node_map, const T* __restrict__ x,
@@ -189,7 +190,8 @@ inline __device__ T compute_pair_hpwl_general(
       box.yl = min(box.yl, yyl);
       box.yh = max(box.yh, yyl);
     }
-    cost += (box.xh - box.xl + box.yh - box.yl) * flag;
+    T w = (net_weights != nullptr) ? net_weights[net_id] : (T)1;
+    cost += w * (box.xh - box.xl + box.yh - box.yl) * flag;
   }
   return cost;
 }
@@ -199,6 +201,7 @@ inline __device__ T compute_pair_hpwl_general_fast(
     PitchNestedVector<int>& node2net_map,
     PitchNestedVector<NodePinPair<T>>& net2nodepin_map, const T xh, const T yh,
     const T xl, const T yl, const unsigned char* __restrict__ net_mask,
+    const T* __restrict__ net_weights,
     const T* __restrict__ x, const T* __restrict__ y, int node_id, T node_xl,
     T node_yl, int target_node_id, T target_node_xl, T target_node_yl,
     int skip_node_id) {
@@ -280,7 +283,8 @@ inline __device__ T compute_pair_hpwl_general_fast(
       box.yl = min(box.yl, yyl);
       box.yh = max(box.yh, yyl);
     }
-    cost += (box.xh - box.xl + box.yh - box.yl) * flag;
+    T w = (net_weights != nullptr) ? net_weights[net_id] : (T)1;
+    cost += w * (box.xh - box.xl + box.yh - box.yl) * flag;
   }
   return cost;
 #endif
@@ -315,7 +319,7 @@ __device__ T compute_pair_hpwl(const DetailedPlaceDB<T>& db,
         box.yl = min(box.yl, yyl + py);
         box.yh = max(box.yh, yyl + py);
       }
-      cost += box.xh - box.xl + box.yh - box.yl;
+      cost += db.net_weight(net_id) * (box.xh - box.xl + box.yh - box.yl);
     }
   }
   for (int node2pin_id = db.flat_node2pin_start_map[target_node_id];
@@ -348,7 +352,7 @@ __device__ T compute_pair_hpwl(const DetailedPlaceDB<T>& db,
         box.yl = min(box.yl, yyl + py);
         box.yh = max(box.yh, yyl + py);
       }
-      cost += box.xh - box.xl + box.yh - box.yl;
+      cost += db.net_weight(net_id) * (box.xh - box.xl + box.yh - box.yl);
     }
   }
   return cost;
@@ -779,11 +783,11 @@ __global__ void __launch_bounds__(64 * 4, 4)
     int skip_node_id = cand.node_id[0] + INT_MIN * (!node_id_flag);
     if (cand.node_id[0] < db.num_movable_nodes &&
         cand.node_id[1] < db.num_movable_nodes) {
-      int cost1 =
+      T cost1 =
           (state.pair_hpwl_computing_strategy)
               ? compute_pair_hpwl_general_fast<T>(
                     state.node2net_map, state.net2nodepin_map, db.xh, db.yh,
-                    db.xl, db.yl, db.net_mask, db.x, db.y,
+                    db.xl, db.yl, db.net_mask, db.net_weights, db.x, db.y,
                     cand.node_id[node_id_flag],
                     cand.node_xl[node_id_flag][offset],
                     cand.node_yl[node_id_flag][offset],
@@ -793,6 +797,7 @@ __global__ void __launch_bounds__(64 * 4, 4)
               : compute_pair_hpwl_general<T>(
                     db.flat_node2pin_start_map, db.flat_node2pin_map,
                     db.pin2net_map, db.xh, db.yh, db.xl, db.yl, db.net_mask,
+                    db.net_weights,
                     db.flat_net2pin_start_map, db.flat_net2pin_map,
                     db.pin2node_map, db.x, db.y, db.pin_offset_x,
                     db.pin_offset_y, cand.node_id[node_id_flag],
@@ -813,14 +818,20 @@ __global__ void __launch_bounds__(64 * 4, 4)
     if ((threadIdx.x & 3) == 3)
     // if (threadIdx.x&1)
     {
-      // consider FENCE region
-      if (db.num_regions &&
-          ((cand.node_id[0] < db.num_movable_nodes &&
-            !db.inside_fence(cand.node_id[0], cand.node_xl[0][1],
-                             cand.node_yl[0][1])) ||
-           (cand.node_id[1] < db.num_movable_nodes &&
-            !db.inside_fence(cand.node_id[1], cand.node_xl[1][1],
-                             cand.node_yl[1][1])))) {
+      // consider FENCE region and displacement limit
+      if ((db.num_regions &&
+           ((cand.node_id[0] < db.num_movable_nodes &&
+             !db.inside_fence(cand.node_id[0], cand.node_xl[0][1],
+                              cand.node_yl[0][1])) ||
+            (cand.node_id[1] < db.num_movable_nodes &&
+             !db.inside_fence(cand.node_id[1], cand.node_xl[1][1],
+                              cand.node_yl[1][1])))) ||
+          (cand.node_id[0] < db.num_movable_nodes &&
+           !db.within_displacement(cand.node_id[0], cand.node_xl[0][1],
+                                   cand.node_yl[0][1])) ||
+          (cand.node_id[1] < db.num_movable_nodes &&
+           !db.within_displacement(cand.node_id[1], cand.node_xl[1][1],
+                                   cand.node_yl[1][1]))) {
         cand.cost = cuda::numeric_limits<T>::max();
       } else {
         // target_cost - orig_cost

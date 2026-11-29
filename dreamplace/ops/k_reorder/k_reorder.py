@@ -31,7 +31,15 @@ class KReorderFunction(Function):
                 pin_offset_x, pin_offset_y, net_mask, xl, yl, xh, yh,
                 site_width, row_height, num_bins_x, num_bins_y,
                 num_movable_nodes, num_terminal_NIs, num_filler_nodes, K,
-                max_iters):
+                max_iters, net_weights=None, node_max_disp=None):
+        if net_weights is None:
+            weights_arg = pos.new_empty(0)
+        else:
+            weights_arg = net_weights.to(dtype=pos.dtype, device=pos.device).contiguous()
+        if node_max_disp is None:
+            max_disp_arg = pos.new_empty(0)
+        else:
+            max_disp_arg = node_max_disp.to(dtype=pos.dtype, device=pos.device).contiguous()
         if pos.is_cuda:
             func = k_reorder_cuda.k_reorder
         else:
@@ -43,7 +51,8 @@ class KReorderFunction(Function):
                       flat_node2pin_start_map, pin2node_map, pin_offset_x,
                       pin_offset_y, net_mask, xl, yl, xh, yh, site_width,
                       row_height, num_bins_x, num_bins_y, num_movable_nodes,
-                      num_terminal_NIs, num_filler_nodes, K, max_iters)
+                      num_terminal_NIs, num_filler_nodes, K, max_iters,
+                      weights_arg, max_disp_arg)
         return output
 
 
@@ -77,7 +86,9 @@ class KReorder(object):
                  num_terminal_NIs,
                  num_filler_nodes,
                  K,
-                 max_iters=10):
+                 max_iters=10,
+                 net_weights=None,
+                 node_max_disp=None):
         super(KReorder, self).__init__()
         self.node_size_x = node_size_x
         self.node_size_y = node_size_y
@@ -106,11 +117,16 @@ class KReorder(object):
         self.num_filler_nodes = num_filler_nodes
         self.K = K
         self.max_iters = max_iters
+        self.net_weights = net_weights
+        self.node_max_disp = node_max_disp
 
-    def __call__(self, pos, scale_factor=1.0):
+    def __call__(self, pos, scale_factor=1.0, net_weights=None, node_max_disp=None):
         """ the coordinate system may need to be scaled 
         """
         with torch.no_grad():
+            effective_node_max_disp = (
+                self.node_max_disp if node_max_disp is None else node_max_disp
+            )
             # scale to integer system 
             if scale_factor != 1.0:
                 inv_scale_factor = 1.0 / scale_factor 
@@ -127,6 +143,12 @@ class KReorder(object):
                 self.yh = round(self.yh * inv_scale_factor)
                 self.site_width = round(self.site_width * inv_scale_factor)
                 self.row_height = round(self.row_height * inv_scale_factor)
+                if effective_node_max_disp is not None:
+                    effective_node_max_disp = torch.where(
+                        effective_node_max_disp >= 0,
+                        effective_node_max_disp * inv_scale_factor,
+                        effective_node_max_disp,
+                    )
 
             out = KReorderFunction.forward(
                 pos,
@@ -156,7 +178,9 @@ class KReorder(object):
                 num_terminal_NIs=self.num_terminal_NIs,
                 num_filler_nodes=self.num_filler_nodes,
                 K=self.K,
-                max_iters=self.max_iters)
+                max_iters=self.max_iters,
+                net_weights=(self.net_weights if net_weights is None else net_weights),
+                node_max_disp=effective_node_max_disp)
 
             # scale back 
             if scale_factor != 1.0:

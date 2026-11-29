@@ -113,6 +113,17 @@ T compute_reorder_hpwl(const DetailedPlaceDB<T>& db, KReorderState<T>& state,
       }
     }
   }
+  if (db.node_max_disp != nullptr) {
+    for (int i = idx_bgn; i < idx_end; ++i) {
+      int node_id = row2nodes.at(i);
+      int permuted_offset = permutation.at(i - idx_bgn);
+      T node_xl = target_x.at(permuted_offset);
+      T node_yl = db.y[node_id];
+      if (!db.within_displacement(node_id, node_xl, node_yl)) {
+        return std::numeric_limits<T>::max();
+      }
+    }
+  }
 
   T cost = 0;
   for (int i = idx_bgn; i < idx_end; ++i) {
@@ -143,7 +154,7 @@ T compute_reorder_hpwl(const DetailedPlaceDB<T>& db, KReorderState<T>& state,
           bxl = std::min(bxl, other_node_xl);
           bxh = std::max(bxh, other_node_xl);
         }
-        cost += bxh - bxl;
+        cost += db.net_weight(net_id) * (bxh - bxl);
         state.net_markers[net_id] = 1;
       }
     }
@@ -290,7 +301,7 @@ int kreorderCPULauncher(DetailedPlaceDB<T>& db, int K, int max_iters,
   // count number of movement
   state.num_moved = 0;
   T hpwls[max_iters + 1];
-  hpwls[0] = db.compute_total_hpwl();
+  hpwls[0] = db.compute_total_weighted_hpwl();
   dreamplacePrint(kINFO, "initial hpwl = %.3f\n", hpwls[0]);
 
   for (int iter = 0; iter < max_iters; ++iter) {
@@ -340,12 +351,14 @@ int kreorderCPULauncher(DetailedPlaceDB<T>& db, int K, int max_iters,
           compute_reorder_hpwl_time[tid] += timer_stop[tid] - timer_start[tid];
           compute_reorder_hpwl_runs[tid] += state.permutations.size();
 
-          timer_start[tid] = CPUTimer::getGlobaltime();
-          apply_reorder(db, state, row_id, idx_bgn, idx_end,
-                        state.permutations.at(best_pi), best_target_x_tid);
-          timer_stop[tid] = CPUTimer::getGlobaltime();
-          apply_reorder_time[tid] += timer_stop[tid] - timer_start[tid];
-          apply_reorder_runs[tid] += 1;
+          if (best_pi < (int)state.permutations.size()) {
+            timer_start[tid] = CPUTimer::getGlobaltime();
+            apply_reorder(db, state, row_id, idx_bgn, idx_end,
+                          state.permutations.at(best_pi), best_target_x_tid);
+            timer_stop[tid] = CPUTimer::getGlobaltime();
+            apply_reorder_time[tid] += timer_stop[tid] - timer_start[tid];
+            apply_reorder_runs[tid] += 1;
+          }
         }
       }
     }
@@ -355,7 +368,7 @@ int kreorderCPULauncher(DetailedPlaceDB<T>& db, int K, int max_iters,
         kINFO, "Iter %d time (ms) \t %g\n", iter,
         CPUTimer::getTimerPeriod() * (iter_time_stop - iter_time_start));
 
-    hpwls[iter + 1] = db.compute_total_hpwl();
+    hpwls[iter + 1] = db.compute_total_weighted_hpwl();
     dreamplacePrint(kINFO, "iteration %d: hpwl %.3f => %.3f (imp. %g%%)\n",
                     iter, hpwls[0], hpwls[iter + 1],
                     (1.0 - hpwls[iter + 1] / (double)hpwls[0]) * 100);
@@ -402,7 +415,7 @@ at::Tensor k_reorder_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes, int K,
-    int max_iters) {
+    int max_iters, at::Tensor net_weights, at::Tensor node_max_disp) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -419,8 +432,9 @@ at::Tensor k_reorder_forward(
         flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
         flat_net2pin_start_map, pin2net_map, flat_node2pin_map,
         flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
-        net_mask, xl, yl, xh, yh, site_width, row_height, num_bins_x,
-        num_bins_y, num_movable_nodes, num_terminal_NIs, num_filler_nodes);
+        net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
+        num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
+        num_filler_nodes, node_max_disp);
     kreorderCPULauncher(db, K, max_iters, at::get_num_threads());
   });
   total_time_stop = CPUTimer::getGlobaltime();

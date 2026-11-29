@@ -97,6 +97,8 @@ DetailedPlaceDB<T> make_placedb(
   db.pin_offset_x = DREAMPLACE_TENSOR_DATA_PTR(pin_offset_x, T);
   db.pin_offset_y = DREAMPLACE_TENSOR_DATA_PTR(pin_offset_y, T);
   db.net_mask = DREAMPLACE_TENSOR_DATA_PTR(net_mask, unsigned char);
+  db.net_weights = nullptr;
+  db.node_max_disp = nullptr;
   db.xl = xl;
   db.yl = yl;
   db.xh = xh;
@@ -115,6 +117,35 @@ DetailedPlaceDB<T> make_placedb(
   db.num_pins = pin2net_map.numel();
   db.num_regions = flat_region_boxes_start.numel() - 1;
 
+  return db;
+}
+
+template <typename T>
+DetailedPlaceDB<T> make_placedb(
+    at::Tensor init_pos, at::Tensor pos, at::Tensor node_size_x,
+    at::Tensor node_size_y, at::Tensor flat_region_boxes,
+    at::Tensor flat_region_boxes_start, at::Tensor node2fence_region_map,
+    at::Tensor flat_net2pin_map, at::Tensor flat_net2pin_start_map,
+    at::Tensor pin2net_map, at::Tensor flat_node2pin_map,
+    at::Tensor flat_node2pin_start_map, at::Tensor pin2node_map,
+    at::Tensor pin_offset_x, at::Tensor pin_offset_y, at::Tensor net_mask,
+    at::Tensor net_weights, double xl, double yl, double xh, double yh,
+    double site_width, double row_height, int num_bins_x, int num_bins_y,
+    int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
+    at::Tensor node_max_disp = at::Tensor()) {
+  auto db = make_placedb<T>(
+      init_pos, pos, node_size_x, node_size_y, flat_region_boxes,
+      flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
+      flat_net2pin_start_map, pin2net_map, flat_node2pin_map,
+      flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
+      net_mask, xl, yl, xh, yh, site_width, row_height, num_bins_x, num_bins_y,
+      num_movable_nodes, num_terminal_NIs, num_filler_nodes);
+  if (net_weights.defined() && net_weights.numel() >= db.num_nets) {
+    db.net_weights = DREAMPLACE_TENSOR_DATA_PTR(net_weights, T);
+  }
+  if (node_max_disp.defined() && node_max_disp.numel() >= db.num_movable_nodes) {
+    db.node_max_disp = DREAMPLACE_TENSOR_DATA_PTR(node_max_disp, T);
+  }
   return db;
 }
 

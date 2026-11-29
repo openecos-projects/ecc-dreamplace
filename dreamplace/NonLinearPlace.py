@@ -7588,8 +7588,21 @@ class NonLinearPlace(BasicPlace.BasicPlace):
         # detailed placement
         if params.detailed_place_flag:
             tt = time.time()
+            from dreamplace.flows.post_gp.detailed_place_timing import (
+                build_detailed_place_guidance_fn,
+            )
+
+            dp_net_weights_fn = build_detailed_place_guidance_fn(
+                placer=self,
+                params=params,
+                placedb=placedb,
+                model=locals().get("model"),
+            )
             self.pos[0].data.copy_(
-                self.op_collections.detailed_place_op(self.pos[0]))
+                self.op_collections.detailed_place_op(
+                    self.pos[0], net_weights_fn=dp_net_weights_fn
+                )
+            )
             logging.info("detailed placement takes %.3f seconds" %
                          (time.time() - tt))
             cur_metric = EvalMetrics.EvalMetrics(iteration)

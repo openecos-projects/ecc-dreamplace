@@ -5361,7 +5361,9 @@ class MacroPlaceDB(object):
         params.macro_halo_y *= params.scale_factor
         params.macro_pin_halo_x *= params.scale_factor
         params.macro_pin_halo_y *= params.scale_factor
-        params.cell_padding_x *= params.scale_factor
+        params.cell_padding_x = (
+            float(getattr(params, "cell_padding_x", 0.0) or 0.0) * params.scale_factor
+        )
         self.cell_padding_x *= params.scale_factor
         # self.cell_padding_y *= params.scale_factor
         self.bndry_padding_x *= params.scale_factor
@@ -5834,7 +5836,7 @@ row height = %g, site width = %g
         padding_sites = int(getattr(params, "cell_padding_sites", 0) or 0)
         if padding_sites > 0:
             params.cell_padding_x = float(padding_sites) * float(self.site_width)
-        requested_padding = float(params.cell_padding_x)
+        requested_padding = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
         padding = requested_padding
         self.cell_padding_x = padding
         if padding <= 0:
@@ -6137,7 +6139,8 @@ row height = %g, site width = %g
         params.macro_pin_halo_y = self.crop_to_site(
             params.macro_pin_halo_y, "y")
         params.cell_padding_x = self.crop_to_site(
-            params.cell_padding_x, "x")
+            float(getattr(params, "cell_padding_x", 0.0) or 0.0), "x"
+        )
         self.cell_padding_x = params.cell_padding_x
         # params.cell_padding_y = self.crop_to_site(
         #     params.cell_padding_y, "y")

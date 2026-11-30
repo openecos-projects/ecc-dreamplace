@@ -450,6 +450,8 @@ class Params:
         setattr(self, name, int(numeric_value))
 
     def normalize_cell_padding_params(self):
+        if not hasattr(self, "cell_padding_x"):
+            self.cell_padding_x = 0
         if hasattr(self, "cell_padding_sites"):
             raw_sites = getattr(self, "cell_padding_sites")
             if isinstance(raw_sites, bool):

@@ -329,11 +329,12 @@ class CellPaddingGeometryTest(unittest.TestCase):
         )
         self.assertEqual(
             (
+                p.cell_padding_x,
                 p.cell_padding_sites,
                 p.single_side_cell_padding_flag,
                 p.detailed_place_with_padding_flag,
             ),
-            (2, 1, 0),
+            (0, 2, 1, 0),
         )
         with self.assertRaises(ValueError):
             Params().fromJson({"cell_padding_sites": -1})

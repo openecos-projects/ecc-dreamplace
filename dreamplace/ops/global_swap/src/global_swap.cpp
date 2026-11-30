@@ -117,6 +117,14 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int max_iters) {
         cost += db.net_weight(net_id) * hpwl;
       }
     }
+    if (db.has_star_pairs()) {
+      cost += (T)db.compute_node_star_pair_cost(
+          node_id, node_xl, node_yl, target_node_id, target_node_xl,
+          target_node_yl, -1);
+      cost += (T)db.compute_node_star_pair_cost(
+          target_node_id, target_node_xl, target_node_yl, node_id, node_xl,
+          node_yl, node_id);
+    }
     return cost;
   };
 
@@ -277,7 +285,7 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int max_iters) {
   // count number of movement
   int num_moved = 0;
   std::vector<T> hpwls(max_iters + 1);
-  hpwls[0] = db.compute_total_weighted_hpwl();
+  hpwls[0] = db.compute_total_objective();
   dreamplacePrint(kINFO, "initial hpwl = %.3f\n", hpwls[0]);
 
   for (int iter = 0; iter < max_iters; ++iter) {
@@ -466,7 +474,7 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int max_iters) {
         kINFO, "Iter %d time (ms) \t %g\n", iter,
         CPUTimer::getTimerPeriod() * (iter_time_stop - iter_time_start));
 
-    hpwls[iter + 1] = db.compute_total_weighted_hpwl();
+    hpwls[iter + 1] = db.compute_total_objective();
     dreamplacePrint(kINFO, "iteration %d: hpwl %.3f => %.3f (imp. %g%%)\n",
                     iter, hpwls[0], hpwls[iter + 1],
                     (1.0 - hpwls[iter + 1] / (double)hpwls[0]) * 100);
@@ -517,7 +525,10 @@ at::Tensor global_swap_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
-    int max_iters, at::Tensor net_weights, at::Tensor node_max_disp) {
+    int max_iters, at::Tensor net_weights, at::Tensor node_max_disp,
+    at::Tensor flat_node2star_pair_start, at::Tensor star_pair_self_pin,
+    at::Tensor star_pair_other_pin, at::Tensor star_pair_a,
+    at::Tensor star_pair_b) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -535,7 +546,8 @@ at::Tensor global_swap_forward(
         flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
         net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
         num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
-        num_filler_nodes, node_max_disp);
+        num_filler_nodes, node_max_disp, flat_node2star_pair_start,
+        star_pair_self_pin, star_pair_other_pin, star_pair_a, star_pair_b);
     globalSwapCPULauncher(db, max_iters);
   });
   total_time_stop = CPUTimer::getGlobaltime();

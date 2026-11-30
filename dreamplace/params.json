@@ -491,6 +491,10 @@
         "description": "whether to weight nets by post-legalization timing criticality during detailed placement",
         "default": 1
     },
+    "detailed_place_timing_weight_mode": {
+        "description": "timing net-weighting mode for detailed placement: slack or star_tdp",
+        "default": "star_tdp"
+    },
     "detailed_place_net_weight_max": {
         "description": "maximum net weight assigned to worst-slack nets during timing-driven detailed placement",
         "default": 4.0

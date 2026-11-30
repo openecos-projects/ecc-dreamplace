@@ -99,6 +99,12 @@ DetailedPlaceDB<T> make_placedb(
   db.net_mask = DREAMPLACE_TENSOR_DATA_PTR(net_mask, unsigned char);
   db.net_weights = nullptr;
   db.node_max_disp = nullptr;
+  db.flat_node2star_pair_start = nullptr;
+  db.star_pair_self_pin = nullptr;
+  db.star_pair_other_pin = nullptr;
+  db.star_pair_a = nullptr;
+  db.star_pair_b = nullptr;
+  db.num_star_pairs = 0;
   db.xl = xl;
   db.yl = yl;
   db.xh = xh;
@@ -132,7 +138,12 @@ DetailedPlaceDB<T> make_placedb(
     at::Tensor net_weights, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
-    at::Tensor node_max_disp = at::Tensor()) {
+    at::Tensor node_max_disp = at::Tensor(),
+    at::Tensor flat_node2star_pair_start = at::Tensor(),
+    at::Tensor star_pair_self_pin = at::Tensor(),
+    at::Tensor star_pair_other_pin = at::Tensor(),
+    at::Tensor star_pair_a = at::Tensor(),
+    at::Tensor star_pair_b = at::Tensor()) {
   auto db = make_placedb<T>(
       init_pos, pos, node_size_x, node_size_y, flat_region_boxes,
       flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
@@ -145,6 +156,25 @@ DetailedPlaceDB<T> make_placedb(
   }
   if (node_max_disp.defined() && node_max_disp.numel() >= db.num_movable_nodes) {
     db.node_max_disp = DREAMPLACE_TENSOR_DATA_PTR(node_max_disp, T);
+  }
+  if (flat_node2star_pair_start.defined() &&
+      flat_node2star_pair_start.numel() >= db.num_movable_nodes + 1 &&
+      star_pair_self_pin.defined() && star_pair_self_pin.numel() > 0 &&
+      star_pair_other_pin.defined() &&
+      star_pair_other_pin.numel() >= star_pair_self_pin.numel() &&
+      star_pair_a.defined() &&
+      star_pair_a.numel() >= star_pair_self_pin.numel() &&
+      star_pair_b.defined() &&
+      star_pair_b.numel() >= star_pair_self_pin.numel()) {
+    db.flat_node2star_pair_start =
+        DREAMPLACE_TENSOR_DATA_PTR(flat_node2star_pair_start, int);
+    db.star_pair_self_pin =
+        DREAMPLACE_TENSOR_DATA_PTR(star_pair_self_pin, int);
+    db.star_pair_other_pin =
+        DREAMPLACE_TENSOR_DATA_PTR(star_pair_other_pin, int);
+    db.star_pair_a = DREAMPLACE_TENSOR_DATA_PTR(star_pair_a, T);
+    db.star_pair_b = DREAMPLACE_TENSOR_DATA_PTR(star_pair_b, T);
+    db.num_star_pairs = (int)star_pair_self_pin.numel();
   }
   return db;
 }

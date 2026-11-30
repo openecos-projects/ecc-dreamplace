@@ -13,6 +13,7 @@ from torch.autograd import Function
 import dreamplace.ops.global_swap.global_swap_cpp as global_swap_cpp
 import dreamplace.ops.global_swap.global_swap_concurrent_cpp as global_swap_concurrent_cpp
 import dreamplace.configure as configure
+from dreamplace.ops.utility.star_pairs import scale_star_pairs, unpack_star_pairs_for_cpp
 if configure.compile_configurations["CUDA_FOUND"] == "TRUE":
     import dreamplace.ops.global_swap.global_swap_cuda as global_swap_cuda
 
@@ -33,7 +34,7 @@ class GlobalSwapFunction(Function):
                 site_width, row_height, num_bins_x, num_bins_y,
                 num_movable_nodes, num_terminal_NIs, num_filler_nodes,
                 batch_size, max_iters, algorithm, net_weights=None,
-                node_max_disp=None):
+                node_max_disp=None, star_pairs=None):
         if net_weights is None:
             weights_arg = pos.new_empty(0)
         else:
@@ -42,6 +43,7 @@ class GlobalSwapFunction(Function):
             disp_arg = pos.new_empty(0)
         else:
             disp_arg = node_max_disp.to(dtype=pos.dtype, device=pos.device).contiguous()
+        sp_start, sp_self, sp_other, sp_a, sp_b = unpack_star_pairs_for_cpp(pos, star_pairs)
         if pos.is_cuda:
             output = global_swap_cuda.global_swap(
                 pos.view(pos.numel()), node_size_x, node_size_y,
@@ -63,7 +65,8 @@ class GlobalSwapFunction(Function):
                 pin_offset_y, net_mask, xl, yl, xh, yh, site_width,
                 row_height, num_bins_x, num_bins_y, num_movable_nodes,
                 num_terminal_NIs, num_filler_nodes, batch_size,
-                max_iters, weights_arg, disp_arg)
+                max_iters, weights_arg, disp_arg,
+                sp_start, sp_self, sp_other, sp_a, sp_b)
         else:
             output = global_swap_cpp.global_swap(
                 pos.view(pos.numel()), node_size_x, node_size_y,
@@ -74,7 +77,7 @@ class GlobalSwapFunction(Function):
                 pin_offset_y, net_mask, xl, yl, xh, yh, site_width,
                 row_height, num_bins_x, num_bins_y, num_movable_nodes,
                 num_terminal_NIs, num_filler_nodes, max_iters, weights_arg,
-                disp_arg)
+                disp_arg, sp_start, sp_self, sp_other, sp_a, sp_b)
         return output
 
 
@@ -142,11 +145,12 @@ class GlobalSwap(object):
         self.algorithm = algorithm
         self.net_weights = net_weights
 
-    def __call__(self, pos, scale_factor=1.0, net_weights=None, node_max_disp=None):
+    def __call__(self, pos, scale_factor=1.0, net_weights=None, node_max_disp=None, star_pairs=None):
         """ the coordinate system may need to be scaled 
         """
         with torch.no_grad():
             scaled_disp = node_max_disp
+            scaled_star_pairs = star_pairs
             # scale to integer system 
             if scale_factor != 1.0:
                 inv_scale_factor = 1.0 / scale_factor 
@@ -167,6 +171,7 @@ class GlobalSwap(object):
                     scaled_disp = torch.where(
                         scaled_disp >= 0, scaled_disp * inv_scale_factor, scaled_disp
                     )
+                scaled_star_pairs = scale_star_pairs(scaled_star_pairs, scale_factor)
 
             out = GlobalSwapFunction.forward(
                 pos,
@@ -199,7 +204,8 @@ class GlobalSwap(object):
                 max_iters=self.max_iters,
                 algorithm=self.algorithm,
                 net_weights=(self.net_weights if net_weights is None else net_weights),
-                node_max_disp=scaled_disp)
+                node_max_disp=scaled_disp,
+                star_pairs=scaled_star_pairs)
 
             # scale back 
             if scale_factor != 1.0:

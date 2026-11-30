@@ -12,6 +12,13 @@ from typing import Iterable, Optional, Tuple
 
 import torch
 
+from dreamplace.flows.post_gp.detailed_place_star_tdp import (
+    compute_detailed_place_star_tdp_guidance,
+    compute_detailed_place_star_tdp_net_weights,
+    evaluate_star_tdp_adjoints,
+)
+from dreamplace.ops.utility.star_pairs import StarPairCSR
+
 _UNCONSTRAINED_SLACK_ABS = 1.0e15
 
 
@@ -124,6 +131,7 @@ def compute_detailed_place_net_weights(
     weighted_mask = net_weights > 1.0 + 1.0e-6
     summary = {
         "status": "active" if bool(weighted_mask.any().item()) else "unit",
+        "mode": "slack",
         "num_nets": num_nets,
         "num_negative_nets": num_negative_nets,
         "num_weighted_nets": int(weighted_mask.sum().item()),
@@ -395,7 +403,7 @@ def compute_detailed_place_node_max_disp(
     return node_max_disp.to(dtype=dtype, device=target_device).contiguous(), num_limited
 
 
-def evaluate_detailed_place_net_weights(
+def evaluate_detailed_place_guidance(
     *,
     model,
     placedb,
@@ -405,14 +413,23 @@ def evaluate_detailed_place_net_weights(
     pos: torch.Tensor,
     stage_label: str = "pre_dp",
     refresh_topology_fn=None,
-) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], dict]:
+) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[StarPairCSR], dict]:
     """Run a lightweight STA pass on ``pos`` and build timing guidance for DP."""
     if not int(getattr(params, "detailed_place_timing_weight_flag", 1)):
-        return None, None, {"status": "disabled"}
+        return None, None, None, {"status": "disabled"}
+
+    weight_mode = str(
+        getattr(params, "detailed_place_timing_weight_mode", "star_tdp") or "star_tdp"
+    ).strip().lower()
+    if weight_mode not in ("slack", "star_tdp"):
+        raise ValueError(
+            f"Unsupported detailed_place_timing_weight_mode: {weight_mode!r}; "
+            "expected 'slack' or 'star_tdp'"
+        )
 
     timing_op = getattr(op_collections, "timing_propagation_op", None)
     if timing_op is None or model is None or not hasattr(model, "timing_obj"):
-        return None, None, {"status": "no_timing_op"}
+        return None, None, None, {"status": "no_timing_op"}
 
     started = time.perf_counter()
     prev_use_timing_obj = bool(getattr(model, "use_timing_obj", False))
@@ -421,6 +438,8 @@ def evaluate_detailed_place_net_weights(
     prev_log_stage = getattr(timing_op, "log_stage_progress", True)
     prev_log_mismatch = getattr(timing_op, "log_violation_shape_mismatch", True)
 
+    pin_slack = None
+    star_adjoints = None
     try:
         with torch.no_grad():
             if callable(refresh_topology_fn):
@@ -442,21 +461,35 @@ def evaluate_detailed_place_net_weights(
             if hasattr(model, "_timing_geometry_cache"):
                 model._timing_geometry_cache = None
 
-            model.use_timing_obj = False
-            timing_op._request_pin_slack_snapshot = True
-            timing_op.log_top_violations = False
-            timing_op.log_stage_progress = False
-            timing_op.log_violation_shape_mismatch = False
+        model.use_timing_obj = False
+        timing_op.log_top_violations = False
+        timing_op.log_stage_progress = False
+        timing_op.log_violation_shape_mismatch = False
 
-            wns, tns, _, _ = model.timing_obj(pos.detach())
-            pin_slack = timing_op.get_pin_slack()
+        if weight_mode == "star_tdp":
+            timing_op._request_pin_slack_snapshot = False
+            wns, tns, *star_adjoints = evaluate_star_tdp_adjoints(
+                model=model,
+                placedb=placedb,
+                data_collections=data_collections,
+                op_collections=op_collections,
+                params=params,
+                pos=pos,
+            )
+        else:
+            with torch.no_grad():
+                timing_op._request_pin_slack_snapshot = True
+                wns, tns, _, _ = model.timing_obj(pos.detach())
+                pin_slack = timing_op.get_pin_slack()
     except Exception as exc:
         logging.warning(
-            "DetailedPlace timing weight evaluation (%s) failed; falling back to unweighted DP: %s",
+            "DetailedPlace timing weight evaluation (%s, mode=%s) failed; "
+            "falling back to unweighted DP: %s",
             stage_label,
+            weight_mode,
             exc,
         )
-        return None, None, {"status": "error", "error": str(exc)}
+        return None, None, None, {"status": "error", "mode": weight_mode, "error": str(exc)}
     finally:
         model.use_timing_obj = prev_use_timing_obj
         timing_op._request_pin_slack_snapshot = prev_req_slack
@@ -481,30 +514,73 @@ def evaluate_detailed_place_net_weights(
         except Exception:
             clk_ids = None
 
-    weights, summary = compute_detailed_place_net_weights(
-        pin_slack=pin_slack,
-        flat_net2pin_map=data_collections.flat_net2pin_map,
-        flat_net2pin_start_map=data_collections.flat_net2pin_start_map,
-        wns=wns_val,
-        max_weight=float(getattr(params, "detailed_place_net_weight_max", 4.0)),
-        exponent=float(getattr(params, "detailed_place_net_weight_exponent", 2.0)),
-        slack_margin_ratio=float(
-            getattr(params, "detailed_place_net_weight_slack_margin_ratio", 0.05)
+    net2driver = next(
+        (
+            m
+            for obj in (
+                data_collections,
+                timing_op,
+                getattr(op_collections, "elmore_delay_op", None),
+                placedb,
+                getattr(placedb, "pydb", None),
+                getattr(placedb, "rawdb", None),
+            )
+            if (m := getattr(obj, "net2driver_pin_map", None)) is not None
         ),
-        ignore_net_degree=getattr(params, "ignore_net_degree", None),
-        clock_net_ids=clk_ids,
-        zero_clock_net_weight=zero_clk,
-        dtype=pos.dtype,
-        device=pos.device,
+        None,
     )
-    net2driver = getattr(data_collections, "net2driver_pin_map", None)
-    if net2driver is None:
-        net2driver = getattr(placedb, "net2driver_pin_map", None)
-    if net2driver is None:
-        net2driver = getattr(getattr(placedb, "pydb", None), "net2driver_pin_map", None)
     pin2node = getattr(data_collections, "pin2node_map", None)
     if pin2node is None:
         pin2node = getattr(placedb, "pin2node_map", None)
+
+    star_pairs = None
+    if weight_mode == "star_tdp":
+        (
+            grad_delay_pin,
+            grad_delay_cap_pin,
+            grad_load_pin,
+            r_unit,
+            c_unit,
+            coordinate_to_um,
+        ) = star_adjoints
+        weights, star_pairs, summary = compute_detailed_place_star_tdp_guidance(
+            grad_delay_pin=grad_delay_pin,
+            grad_load_pin=grad_load_pin,
+            flat_net2pin_map=data_collections.flat_net2pin_map,
+            flat_net2pin_start_map=data_collections.flat_net2pin_start_map,
+            net2driver_pin_map=net2driver,
+            pin2node_map=pin2node,
+            num_movable_nodes=int(placedb.num_movable_nodes),
+            grad_delay_cap_pin=grad_delay_cap_pin,
+            r_unit=r_unit,
+            c_unit=c_unit,
+            coordinate_to_um=coordinate_to_um,
+            row_height=float(placedb.row_height),
+            wns=wns_val,
+            max_weight=float(getattr(params, "detailed_place_net_weight_max", 4.0)),
+            ignore_net_degree=getattr(params, "ignore_net_degree", None),
+            clock_net_ids=clk_ids,
+            zero_clock_net_weight=zero_clk,
+            dtype=pos.dtype,
+            device=pos.device,
+        )
+    else:
+        weights, summary = compute_detailed_place_net_weights(
+            pin_slack=pin_slack,
+            flat_net2pin_map=data_collections.flat_net2pin_map,
+            flat_net2pin_start_map=data_collections.flat_net2pin_start_map,
+            wns=wns_val,
+            max_weight=float(getattr(params, "detailed_place_net_weight_max", 4.0)),
+            exponent=float(getattr(params, "detailed_place_net_weight_exponent", 2.0)),
+            slack_margin_ratio=float(
+                getattr(params, "detailed_place_net_weight_slack_margin_ratio", 0.05)
+            ),
+            ignore_net_degree=getattr(params, "ignore_net_degree", None),
+            clock_net_ids=clk_ids,
+            zero_clock_net_weight=zero_clk,
+            dtype=pos.dtype,
+            device=pos.device,
+        )
     locked_clock_nodes = (
         find_movable_clock_tree_nodes(
             clock_net_ids=clk_ids,
@@ -556,16 +632,18 @@ def evaluate_detailed_place_net_weights(
     summary["sequential_max_disp_rows"] = seq_max_disp_rows
     summary["elapsed_ms"] = round(elapsed_ms, 2)
     logging.info(
-        "DetailedPlace timing weights (%s): status=%s wns=%.4f tns=%.2f "
-        "neg_nets=%d weighted_nets=%d/%d max_w=%.3f mean_w=%.3f "
+        "DetailedPlace timing weights (%s): mode=%s status=%s wns=%.4f tns=%.2f "
+        "neg_nets=%d weighted_nets=%d/%d star_pairs=%d max_w=%.3f mean_w=%.3f "
         "disp_limited=%d/%d (clock_locked=%d, seq_limited=%d@%.1fr, crit_rows=%.1f) (%.1f ms)",
         stage_label,
+        summary.get("mode", weight_mode),
         summary["status"],
         wns_val,
         tns_val,
         summary["num_negative_nets"],
         summary["num_weighted_nets"],
         summary["num_nets"],
+        int(summary.get("num_star_pairs", 0)),
         summary["max_weight_actual"],
         summary["mean_weight"],
         num_disp_limited,
@@ -576,6 +654,12 @@ def evaluate_detailed_place_net_weights(
         crit_max_disp_rows,
         elapsed_ms,
     )
+    return weights, node_max_disp, star_pairs, summary
+
+
+def evaluate_detailed_place_net_weights(**kwargs) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], dict]:
+    """Backward-compatible wrapper returning ``(net_weights, node_max_disp, summary)``."""
+    weights, node_max_disp, _, summary = evaluate_detailed_place_guidance(**kwargs)
     return weights, node_max_disp, summary
 
 
@@ -607,7 +691,7 @@ def build_detailed_place_guidance_fn(*, placer, params, placedb, model=None):
     refresh_topo_fn = getattr(placer, "_refresh_live_timing_topology", None)
 
     def _guidance(cur_pos, stage_label):
-        weights, max_disp, _ = evaluate_detailed_place_net_weights(
+        weights, max_disp, star_pairs, _ = evaluate_detailed_place_guidance(
             model=dp_model,
             placedb=placedb,
             data_collections=placer.data_collections,
@@ -617,6 +701,6 @@ def build_detailed_place_guidance_fn(*, placer, params, placedb, model=None):
             stage_label=stage_label,
             refresh_topology_fn=refresh_topo_fn,
         )
-        return weights, max_disp
+        return weights, max_disp, star_pairs
 
     return _guidance

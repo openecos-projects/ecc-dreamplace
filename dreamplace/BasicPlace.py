@@ -2635,31 +2635,61 @@ class BasicPlace(nn.Module):
                 if net_weights_fn is not None:
                     res = net_weights_fn(cur_pos, stage_label)
                     if isinstance(res, tuple):
-                        return res[0], res[1]
-                    return res, node_max_disp
-                return net_weights, node_max_disp
+                        if len(res) >= 3:
+                            return res[0], res[1], res[2]
+                        return res[0], res[1], None
+                    return res, node_max_disp, None
+                return net_weights, node_max_disp, None
 
             num_dp_iters = max(1, int(getattr(params, "detailed_place_iters", 1) or 1))
             for i in range(num_dp_iters):
-                cur_weights, cur_max_disp = _resolve_guidance(pos1, f"iter{i}_pre_kr_ism")
-                pos1 = kr(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
+                cur_weights, cur_max_disp, cur_star_pairs = _resolve_guidance(
+                    pos1, f"iter{i}_pre_kr_ism"
+                )
+                pos1 = kr(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("K-Reorder legal flag = %d" % (legal))
                 if not legal:
                     return pos1
-                pos1 = ism(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
+                pos1 = ism(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("Independent set matching legal flag = %d" %
                              (legal))
                 if not legal:
                     return pos1
-                cur_weights, cur_max_disp = _resolve_guidance(pos1, f"iter{i}_pre_gs_kr")
-                pos1 = gs(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
+                cur_weights, cur_max_disp, cur_star_pairs = _resolve_guidance(
+                    pos1, f"iter{i}_pre_gs_kr"
+                )
+                pos1 = gs(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("Global swap legal flag = %d" % (legal))
                 if not legal:
                     return pos1
-                pos1 = kr(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
+                pos1 = kr(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("K-Reorder legal flag = %d" % (legal))
                 if not legal:

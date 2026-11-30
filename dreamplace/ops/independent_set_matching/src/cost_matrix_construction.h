@@ -10,6 +10,36 @@
 
 DREAMPLACE_BEGIN_NAMESPACE
 
+/// @brief compute an upper-bound infeasible cost strictly exceeding any feasible cell cost
+template <typename DetailedPlaceDBType>
+double compute_ism_large_number(const DetailedPlaceDBType& db, int set_size) {
+  double max_net_weight = 1.0;
+  if (db.net_weights != nullptr) {
+    for (int net_id = 0; net_id < db.num_nets; ++net_id) {
+      if (db.net_mask[net_id] && (double)db.net_weights[net_id] > max_net_weight) {
+        max_net_weight = (double)db.net_weights[net_id];
+      }
+    }
+  }
+  double max_dist = (double)(db.xh - db.xl + db.yh - db.yl);
+  double max_star_node_cost = 0.0;
+  if (db.has_star_pairs()) {
+    for (int node_id = 0; node_id < db.num_movable_nodes; ++node_id) {
+      double node_bound = 0.0;
+      for (int idx = db.flat_node2star_pair_start[node_id];
+           idx < db.flat_node2star_pair_start[node_id + 1]; ++idx) {
+        node_bound += (double)db.star_pair_a[idx] * max_dist +
+                      (double)db.star_pair_b[idx] * max_dist * max_dist;
+      }
+      if (node_bound > max_star_node_cost) {
+        max_star_node_cost = node_bound;
+      }
+    }
+  }
+  return max_dist * max_net_weight * std::max(set_size, 64) +
+         max_star_node_cost * 2.0;
+}
+
 /// construct a NxN cost matrix 
 /// row indices are for cells 
 /// column indices are for locations 
@@ -94,6 +124,10 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
                             T byh = std::max(box.yh, yyl+db.pin_offset_y[node_pin_id]);
                             target_hpwl += (double)db.net_weight(net_id) * ((double)(bxh-bxl) + (double)(byh-byl)); 
                         }
+                    }
+                    if (db.has_star_pairs())
+                    {
+                        target_hpwl += db.compute_node_star_pair_cost(node_id, target_x, target_y);
                     }
                 }
             }

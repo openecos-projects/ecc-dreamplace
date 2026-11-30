@@ -226,16 +226,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int set_size,
   state.batch_size = 1;
   state.set_size = set_size;
   state.num_moved = 0;
-  double max_net_weight = 1.0;
-  if (db.net_weights != nullptr) {
-    for (int net_id = 0; net_id < db.num_nets; ++net_id) {
-      if (db.net_mask[net_id] && (double)db.net_weights[net_id] > max_net_weight) {
-        max_net_weight = (double)db.net_weights[net_id];
-      }
-    }
-  }
-  state.large_number =
-      (double)(db.xh - db.xl + db.yh - db.yl) * max_net_weight * std::max(set_size, 64);
+  state.large_number = compute_ism_large_number(db, set_size);
 
   make_bin2node_map(db, db.x, db.y, db.node_size_x, db.node_size_y, state);
   construct_spaces(db, db.x, db.y, state.spaces, 1);
@@ -286,7 +277,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int set_size,
   int num_independent_sets = 0;
 
   std::vector<T> hpwls(max_iters + 1);
-  hpwls[0] = db.compute_total_weighted_hpwl();
+  hpwls[0] = db.compute_total_objective();
   dreamplacePrint(kINFO, "initial hpwl %g\n", hpwls[0]);
   for (int iter = 0; iter < max_iters; ++iter) {
     iter_timer_start = CPUTimer::getGlobaltime();
@@ -385,7 +376,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int set_size,
     }
 
     iter_timer_stop = CPUTimer::getGlobaltime();
-    hpwls[iter + 1] = db.compute_total_weighted_hpwl();
+    hpwls[iter + 1] = db.compute_total_objective();
     dreamplacePrint(
         kINFO,
         "iteration %d, target hpwl %g, delta %g(%g%%), solved %d "
@@ -449,7 +440,9 @@ at::Tensor independent_set_matching_forward(
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
     int batch_size, int set_size, int max_iters, at::Tensor net_weights,
-    at::Tensor node_max_disp) {
+    at::Tensor node_max_disp, at::Tensor flat_node2star_pair_start,
+    at::Tensor star_pair_self_pin, at::Tensor star_pair_other_pin,
+    at::Tensor star_pair_a, at::Tensor star_pair_b) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -469,7 +462,8 @@ at::Tensor independent_set_matching_forward(
             flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
             net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
             num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
-            num_filler_nodes, node_max_disp);
+            num_filler_nodes, node_max_disp, flat_node2star_pair_start,
+            star_pair_self_pin, star_pair_other_pin, star_pair_a, star_pair_b);
         independentSetMatchingCPULauncher<scalar_t>(db, set_size, max_iters);
       });
   timer_stop = CPUTimer::getGlobaltime();

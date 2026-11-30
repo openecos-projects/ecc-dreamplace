@@ -168,6 +168,46 @@ T compute_reorder_hpwl(const DetailedPlaceDB<T>& db, KReorderState<T>& state,
       state.net_markers[net_id] = 0;
     }
   }
+  if (db.has_star_pairs()) {
+    for (int i = idx_bgn; i < idx_end; ++i) {
+      int node_id = row2nodes.at(i);
+      if (node_id < 0 || node_id >= db.num_movable_nodes) {
+        continue;
+      }
+      int self_perm = permutation.at(i - idx_bgn);
+      double self_xl = (double)target_x.at(self_perm);
+      double self_yl = (double)db.y[node_id];
+      int bgn = db.flat_node2star_pair_start[node_id];
+      int end = db.flat_node2star_pair_start[node_id + 1];
+      for (int idx = bgn; idx < end; ++idx) {
+        int self_pin = db.star_pair_self_pin[idx];
+        int other_pin = db.star_pair_other_pin[idx];
+        int other_node_id = db.pin2node_map[other_pin];
+        if (other_node_id == node_id) {
+          continue;
+        }
+        double other_xl;
+        auto found = std::find(row2nodes.begin() + idx_bgn,
+                               row2nodes.begin() + idx_end, other_node_id);
+        if (found != row2nodes.begin() + idx_end) {
+          if (other_node_id < node_id) {
+            continue;
+          }
+          int distance = std::distance(row2nodes.begin() + idx_bgn, found);
+          other_xl = (double)target_x.at(permutation.at(distance));
+        } else {
+          other_xl = (double)db.x[other_node_id];
+        }
+        double sx = self_xl + (double)db.pin_offset_x[self_pin];
+        double sy = self_yl + (double)db.pin_offset_y[self_pin];
+        double ox = other_xl + (double)db.pin_offset_x[other_pin];
+        double oy = (double)db.y[other_node_id] + (double)db.pin_offset_y[other_pin];
+        double dist = std::abs(sx - ox) + std::abs(sy - oy);
+        cost += (T)((double)db.star_pair_a[idx] * dist +
+                    (double)db.star_pair_b[idx] * dist * dist);
+      }
+    }
+  }
 #ifdef DEBUG
   if (MAX_NUM_THREADS == 1) {
     dreamplaceAssert(
@@ -301,7 +341,7 @@ int kreorderCPULauncher(DetailedPlaceDB<T>& db, int K, int max_iters,
   // count number of movement
   state.num_moved = 0;
   T hpwls[max_iters + 1];
-  hpwls[0] = db.compute_total_weighted_hpwl();
+  hpwls[0] = db.compute_total_objective();
   dreamplacePrint(kINFO, "initial hpwl = %.3f\n", hpwls[0]);
 
   for (int iter = 0; iter < max_iters; ++iter) {
@@ -368,7 +408,7 @@ int kreorderCPULauncher(DetailedPlaceDB<T>& db, int K, int max_iters,
         kINFO, "Iter %d time (ms) \t %g\n", iter,
         CPUTimer::getTimerPeriod() * (iter_time_stop - iter_time_start));
 
-    hpwls[iter + 1] = db.compute_total_weighted_hpwl();
+    hpwls[iter + 1] = db.compute_total_objective();
     dreamplacePrint(kINFO, "iteration %d: hpwl %.3f => %.3f (imp. %g%%)\n",
                     iter, hpwls[0], hpwls[iter + 1],
                     (1.0 - hpwls[iter + 1] / (double)hpwls[0]) * 100);
@@ -415,7 +455,10 @@ at::Tensor k_reorder_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes, int K,
-    int max_iters, at::Tensor net_weights, at::Tensor node_max_disp) {
+    int max_iters, at::Tensor net_weights, at::Tensor node_max_disp,
+    at::Tensor flat_node2star_pair_start, at::Tensor star_pair_self_pin,
+    at::Tensor star_pair_other_pin, at::Tensor star_pair_a,
+    at::Tensor star_pair_b) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -434,7 +477,8 @@ at::Tensor k_reorder_forward(
         flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
         net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
         num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
-        num_filler_nodes, node_max_disp);
+        num_filler_nodes, node_max_disp, flat_node2star_pair_start,
+        star_pair_self_pin, star_pair_other_pin, star_pair_a, star_pair_b);
     kreorderCPULauncher(db, K, max_iters, at::get_num_threads());
   });
   total_time_stop = CPUTimer::getGlobaltime();

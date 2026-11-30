@@ -874,7 +874,7 @@
         "default": 0
     },
     "cell_padding_sites": {
-        "description": "horizontal cell padding expressed in placement site widths; when positive overrides cell_padding_x at database setup",
+        "description": "horizontal cell padding expressed in placement site widths; automatically degrades down to 0 if padded movable area exceeds utilization limit or legalization fails",
         "default": 0
     },
     "single_side_cell_padding_flag": {

@@ -5877,6 +5877,8 @@ row height = %g, site width = %g
                 )
                 params.cell_padding_x = padding
                 self.cell_padding_x = padding
+                if float(self.site_width) > 0:
+                    params.cell_padding_sites = int(round(padding / float(self.site_width)))
 
         if padding == 0:
             logging.info(

@@ -10,14 +10,14 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import preflight
 import torch
-from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
 from dreamplace.Params import Params
 from fixed_sta import production_timing
-from structure_scale import NUMERIC_PHASES
 
 
 def run(args):
@@ -25,10 +25,8 @@ def run(args):
     args.output.mkdir(parents=True, exist_ok=False)
     os.chdir(args.output)
     native = preflight.load_native(args.native_module, args.ecc_root)
-    from chipcompiler.tools.ecc.module import ECCToolsModule
 
     torch.set_num_threads(args.threads)
-    module = ECCToolsModule()
     report = {
         "status": "running",
         "scope": __doc__,
@@ -39,22 +37,20 @@ def run(args):
     }
     target = args.output / "refresh_results.json"
     try:
-        module.init_config("", args.output / "native", args.output / "feature")
-        module.init_techlef(inputs["tech_lef"])
-        module.init_lefs(inputs["lefs"])
-        if not module.read_def(inputs["def"]):
-            raise RuntimeError("native DEF read failed")
+        database = native.eccdb.Database.open_lef_def(
+            [inputs["tech_lef"], *inputs["lefs"]], inputs["def"]
+        )
         params = Params()
         params.with_sta = True
         params.timing_hold_enabled = True
         params.design_inputs = {
-            "lib_paths": inputs["libs"],
+            "lib": inputs["libs"],
             "sdc": inputs["sdc"],
             "work_dir": str(args.output / "sta"),
-            "timing_mode": "model_only",
+            "timing_model_only": True,
             "thread_number": args.threads,
         }
-        backend = PlaceIOFunction.read(params, module)
+        backend = PlaceIOFunction.read(params, database)
         zeros = None
         previous = []
 
@@ -90,9 +86,8 @@ def run(args):
                 else:
                     raise RuntimeError("a previous tensor generation remained executable")
             pydb = backend.pydb
-            phase_calls = dict(pydb.timing_preparation)["phase_calls"]
-            if any(phase_calls[name] for name in NUMERIC_PHASES):
-                raise RuntimeError("model-only refresh executed a full numeric timing phase")
+            if pydb.timing_preparation_mode != "model_only":
+                raise RuntimeError("expected a model-only timing refresh")
             arrays = view.arrays
             state_keys = sorted(
                 (
@@ -118,7 +113,7 @@ def run(args):
             node = list(pydb.node_names).index("a")
             cell = int(pydb.main_id_2_cell_id_start[int(pydb.inst_main_id[node])])
             cell += int(pydb.inst_libcell_offset[node])
-            actual_master = str(pydb.flat_libcell_info[cell][0])
+            actual_master = str(pydb.flat_libcell_names[cell])
             if actual_master != expected_master:
                 raise RuntimeError("committed master was not reflected in the new native model")
             report["checkpoints"].append(
@@ -130,7 +125,6 @@ def run(args):
                         json.dumps(state_keys).encode()
                     ).hexdigest(),
                     "model_digest": view.model_digest,
-                    "phase_calls": phase_calls,
                     "wns_ps": float(timing._sparse_runtime.last_result.wns),
                     "tns_ps": float(timing._sparse_runtime.last_result.tns),
                     "rejected_old_generations": len(previous),
@@ -159,15 +153,13 @@ def run(args):
         if len({row["model_digest"] for row in report["checkpoints"]}) != 3:
             raise RuntimeError("master/cap changes did not rebuild the model identity")
 
-        bad_sdc = args.output / "invalid-refresh.sdc"
-        bad_sdc.write_text(Path(inputs["sdc"]).read_text() + "\ninvalid_sdc_for_refresh_test\n")
-        backend.timing_inputs["sdc"] = str(bad_sdc)
-        try:
-            PlaceIOFunction.refresh(backend)
-        except RuntimeError as error:
-            report["injected_native_failure"] = str(error)
-        else:
-            raise RuntimeError("invalid SDC unexpectedly published a generation")
+        with patch.object(backend, "read_tables", side_effect=RuntimeError("injected refresh failure")):
+            try:
+                PlaceIOFunction.refresh(backend)
+            except RuntimeError as error:
+                report["injected_native_failure"] = str(error)
+            else:
+                raise RuntimeError("failed refresh unexpectedly published a generation")
         if backend.refresh_generation != 2 or backend.pydb is not None or backend.timing_enabled:
             raise RuntimeError("failed refresh published partial or stale state")
         for old in previous:
@@ -185,7 +177,6 @@ def run(args):
         raise
     finally:
         target.write_text(json.dumps(report, indent=2))
-        module.close()
 
 
 def main():

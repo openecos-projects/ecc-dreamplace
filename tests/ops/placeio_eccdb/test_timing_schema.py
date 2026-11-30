@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from dreamplace.ops.placeio_ecc.timing_schema import (
+from dreamplace.ops.placeio_eccdb.timing_schema import (
     read_qualification_arrays,
     validate_timing_schema,
 )

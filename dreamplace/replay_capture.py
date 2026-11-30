@@ -128,8 +128,26 @@ class PlacementReplayCapture:
             # A full-chip capture commonly includes every instance. Keep array views
             # in that case, particularly for the fixed-width byte-string names.
             selected = slice(None) if included.all() else included
-            x = np.rint(pos[:instance_end] / scale + shift[0]).astype(np.int64)
-            y = np.rint(pos[n:n + instance_end] / scale + shift[1]).astype(np.int64)
+            # Working origins include the clearance added around movable nodes.
+            # Undo only the active shifts before converting back to DBU.
+            dtype = np.result_type(pos.dtype, np.float32)
+            x = pos[:instance_end].astype(dtype)
+            y = pos[n:n + instance_end].astype(dtype)
+            cell_padding_x = getattr(params, "cell_padding_x", 0)
+            if cell_padding_x > 0:
+                x[:placedb.num_movable_nodes] += cell_padding_x
+            halo_x = getattr(params, "macro_halo_x", 0)
+            halo_y = getattr(params, "macro_halo_y", 0)
+            if halo_x > 0 and halo_y >= 0 and not getattr(params, "_replay_macro_halo_restored", False):
+                x[placedb.movable_macro_idx] += halo_x
+                y[placedb.movable_macro_idx] += halo_y
+            pin_halo_x = getattr(params, "macro_pin_halo_x", -1)
+            pin_halo_y = getattr(params, "macro_pin_halo_y", 0)
+            if pin_halo_x >= 0 and (pin_halo_x or pin_halo_y):
+                x[placedb.movable_macro_idx] += placedb.is_pin_lower_x * pin_halo_x
+                y[placedb.movable_macro_idx] += placedb.is_pin_lower_y * pin_halo_y
+            x = np.rint(x / scale + shift[0]).astype(np.int64)
+            y = np.rint(y / scale + shift[1]).astype(np.int64)
             boxes = np.empty((np.count_nonzero(included), 4), dtype=np.int64)
             boxes[:, 0] = x[selected]
             boxes[:, 1] = y[selected]

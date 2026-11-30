@@ -297,6 +297,38 @@ class ReplayCaptureTest(unittest.TestCase):
             self.assertLessEqual(frames[0]['elapsed_ns'], frames[1]['elapsed_ns'])
             self.assertEqual(frames[1]['state_domain'], 'native_committed')
 
+    def test_samples_restore_active_padding_and_halos_to_physical_origins(self):
+        db = SimpleNamespace(
+            num_physical_nodes=3, num_movable_nodes=2, node_names=[b"a", b"m", b"fixed"],
+            node_is_hard_macro=[False, True, True], movable_macro_idx=np.array([1]),
+            is_pin_lower_x=np.array([True]), is_pin_lower_y=np.array([False]),
+            num_place_blockages=0, fixed_slice=slice(2, 3),
+            pydb=SimpleNamespace(node_size_x=[10, 40, 50], node_size_y=[20, 50, 60]),
+            xl=0, yl=0, xh=100, yh=100,
+        )
+        cases = (
+            ("initial_working_state", 2, False, 4, 5, [8, 11, 30, 40, 44, 60]),
+            ("pre_optimizer_step", 2, False, 4, 5, [8, 11, 30, 40, 44, 60]),
+            ("after_legalization", 2, True, 0, 0, [8, 18, 30, 40, 50, 60]),
+            ("after_detailed_placement", 0, True, 0, 0, [10, 20, 30, 40, 50, 60]),
+        )
+        for phase, padding, halo_restored, pin_x, pin_y, positions in cases:
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+                recorder = PlacementReplayCapture(tmp, 0)
+                params = SimpleNamespace(
+                    scale_factor=0.5, shift_factor=[100, 200], cell_padding_x=padding,
+                    macro_halo_x=3, macro_halo_y=6, _replay_macro_halo_restored=halo_restored,
+                    macro_pin_halo_x=pin_x, macro_pin_halo_y=pin_y,
+                )
+                pos = np.array(positions, dtype=np.float32)
+                recorder.sample(params, db, pos, phase, iteration=30)
+                frame = json.loads((Path(tmp) / "dp-000000.json").read_text())
+                self.assertEqual({name: obj["bbox"] for name, obj in frame["objects"].items()}, {
+                    "inst:a": [120, 280, 130, 300], "inst:m": [140, 300, 180, 350],
+                    "inst:fixed": [160, 320, 210, 380], "die": [100, 200, 300, 400],
+                })
+                np.testing.assert_array_equal(pos, positions)
+
     def test_solver_blockages_and_zero_area_terminals_are_not_instances(self):
         with tempfile.TemporaryDirectory() as tmp:
             capture = PlacementReplayCapture(tmp, time.monotonic_ns())

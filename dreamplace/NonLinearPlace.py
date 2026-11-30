@@ -6553,6 +6553,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                     # self.data_collections.pin_offset_y[
                     #     placedb.fixed_macro_pins
                     # ] -= params.macro_halo_y
+                # The configured halo is retained here, but positions are restored.
+                params._replay_macro_halo_restored = True
             restore_macro_pin_halo(params, placedb, self.data_collections, self.pos[0])
 
         if self._joint_flow_enabled(params) and not self._segment_direct_joint_enabled():

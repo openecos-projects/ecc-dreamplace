@@ -6000,6 +6000,7 @@ row height = %g, site width = %g
         )
 
         # add halo around macros
+        params._replay_macro_halo_restored = False
         if params.macro_halo_x > 0 and params.macro_halo_y >= 0:
             # increase macro sizes
             self.node_size_x[self.movable_macro_idx] += 2 * params.macro_halo_x

@@ -377,9 +377,10 @@ def run_diff_sizing(engine):
             engine.placer._refresh_live_timing_topology,
         )
         operation = controller.run(model, pos, phases)
-        refresh = _sync_committed_sizing_inplace(
-            engine,
-            operation["sizing_commit"],
+
+        refresh = engine._physical_mutation_backend().refresh(
+            refresh_mode="incremental_sizing" if params.place_io_engine == "eccdb" else "full_rebuild",
+            rebuild_mode="full_rebuild",
         )
 
         terminal_timing = _legalize_and_measure(engine, params)

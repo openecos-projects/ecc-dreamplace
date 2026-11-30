@@ -1895,7 +1895,7 @@ class DiscreteTimingOwner:
         from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
         from dreamplace.ops.routability.gpugr_context import invalidate_route_state
 
-        if str(self.params.place_io_engine) != "ecc":
+        if str(self.params.place_io_engine) not in ("ecc", "eccdb"):
             raise ValueError("inflation S5B1 requires the ECC native backend")
         targets = self.data.inst_cell_id.detach().cpu()
         changed = int((targets != self.native_cell_ids).sum())

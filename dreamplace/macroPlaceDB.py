@@ -790,8 +790,8 @@ class MacroPlaceDB(object):
                 profile["setup_rawdb_ecc_read_ms"] = (
                     time.perf_counter() - stage_start
                 ) * 1000.0
-                if place_io_engine == "ecc":
-                    self.get_dmInst_ptr = placeio_ecc.PlaceIOFunction.dm_inst(self.rawdb)
+                if self.rawdb.dm_inst is not None:
+                    self.get_dmInst_ptr = self.rawdb.dm_inst
                 stage_start = time.perf_counter()
                 self.pydb = placeio_ecc.PlaceIOFunction.pydb(self.rawdb)
                 profile["setup_rawdb_ecc_pydb_export_ms"] = (

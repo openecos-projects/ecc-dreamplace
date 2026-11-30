@@ -322,7 +322,7 @@ def run_diff_sizing(engine):
         operation = controller.run(model, pos, phases)
 
         refresh = engine._physical_mutation_backend().refresh(
-            refresh_mode="full_rebuild",
+            refresh_mode="incremental_sizing" if params.place_io_engine == "eccdb" else "full_rebuild",
             rebuild_mode="full_rebuild",
         )
         if str(refresh.get("status") or "") != "ok":

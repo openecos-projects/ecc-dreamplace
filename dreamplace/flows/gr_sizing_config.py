@@ -14,7 +14,7 @@ def configure_gr_sizing(params):
     params.diff_sizing_terminal_gr_sta_enabled = int(bool(terminal_gr_sta_enabled))
     if mode == "placement":
         return
-    if getattr(params, "place_io_engine", "ieda") != "ecc" or params.gpu:
+    if getattr(params, "place_io_engine", "ieda") not in ("ecc", "eccdb") or params.gpu:
         raise ValueError("GR timing requires the native ECC backend and gpu=0")
     backend = normalize_gpugr_backend(getattr(params, "gpugr_backend", "auto"))
     if backend == "cuda":

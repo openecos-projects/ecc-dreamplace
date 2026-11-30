@@ -9047,7 +9047,7 @@ class PlaceObj(nn.Module):
         }
 
     def check_log(self, wns, tns, ws, ts):
-        if getattr(self.params, "place_io_engine", "ieda") == "ecc":
+        if getattr(self.params, "place_io_engine", "ieda") in ("ecc", "eccdb"):
             logging.info("skip iEDA reference check_log for ECC native timing backend")
             return
         # ==============================================================================

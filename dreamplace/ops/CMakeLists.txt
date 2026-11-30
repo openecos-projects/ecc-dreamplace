@@ -1,6 +1,5 @@
 add_subdirectory(utility)
 add_subdirectory(placeio_common)
-add_subdirectory(placeio_ecc)
 add_subdirectory(placeio_ieda)
 if(DREAMPLACE_USE_EXTERNAL_OPENROAD)
   add_subdirectory(placeio_openroad)

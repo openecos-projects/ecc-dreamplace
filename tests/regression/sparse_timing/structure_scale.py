@@ -13,8 +13,8 @@ from pathlib import Path
 
 import numpy as np
 import preflight
-from dreamplace.ops.placeio_ecc.hold_schema import read_hold_timing_schema
-from dreamplace.ops.placeio_ecc.sparse_timing_schema import read_sparse_timing_view
+from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
+from dreamplace.ops.placeio_eccdb.sparse_timing_schema import read_sparse_timing_view
 
 NUMERIC_PHASES = (
     "clock_propagation",

@@ -180,7 +180,7 @@ class PlacementEngine:
             or getattr(self.params, "place_io_engine", "ieda") in {"openroad", "ecc", "eccdb"}
         ):
             return data_manager
-        if hasattr(data_manager, "read_def") and hasattr(data_manager, "get_dmInst_ptr"):
+        if hasattr(data_manager, "read_def") and hasattr(data_manager, "ieda"):
             return data_manager
 
         ieda_io = _load_placeio_ieda().PlaceIOFunction.make_io(data_manager.dir_workspace)
@@ -417,9 +417,9 @@ class PlacementEngine:
                 )
             self.last_openroad_write_back_summary = summary
         elif place_io_engine in {"ecc", "eccdb"}:
-            placeio_ecc = self.placedb.native_place_io()
+            placeio_eccdb = self.placedb.native_place_io()
 
-            placeio_ecc.PlaceIOFunction.write_def(self.placedb.rawdb, def_file)
+            placeio_eccdb.PlaceIOFunction.write_def(self.placedb.rawdb, def_file)
         else:
             ieda_io = _load_placeio_ieda().PlaceIOFunction.make_io(
                 self.data_manager.dir_workspace
@@ -429,10 +429,10 @@ class PlacementEngine:
     def write_verilog(self, verilog_file):
         place_io_engine = getattr(self.params, "place_io_engine", "ieda")
         if place_io_engine in {"ecc", "eccdb"}:
-            placeio_ecc = self.placedb.native_place_io()
+            placeio_eccdb = self.placedb.native_place_io()
 
             os.makedirs(os.path.dirname(str(verilog_file)) or ".", exist_ok=True)
-            return placeio_ecc.PlaceIOFunction.write_verilog(
+            return placeio_eccdb.PlaceIOFunction.write_verilog(
                 self.placedb.rawdb,
                 str(verilog_file),
             )
@@ -2929,9 +2929,9 @@ class PlacementEngine:
         )
         place_io_engine = getattr(self.params, "place_io_engine", "ieda")
         if place_io_engine in {"ecc", "eccdb"}:
-            placeio_ecc = self.placedb.native_place_io()
+            placeio_eccdb = self.placedb.native_place_io()
 
-            placeio_ecc.PlaceIOFunction.write_tcl(self.placedb.rawdb, tcl_file)
+            placeio_eccdb.PlaceIOFunction.write_tcl(self.placedb.rawdb, tcl_file)
         elif place_io_engine != "openroad":
             placeio_ieda = _load_placeio_ieda()
             placeio_ieda.PlaceIOFunction.write_tcl(

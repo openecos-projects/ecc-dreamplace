@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch
-from dreamplace.ops.placeio_ecc.sparse_timing_schema import read_sparse_timing_view
+from dreamplace.ops.placeio_eccdb.sparse_timing_schema import read_sparse_timing_view
 from dreamplace.ops.timing_propagation.lut_entry_indexed import lut_entry_indexed
 from dreamplace.ops.timing_propagation.sparse_timing import SparseTimingSchedule
 
@@ -26,7 +26,7 @@ def production_timing(view, base, device, *, backend=None):
     those via the validated sparse view. RC remains frozen and zero-wire here.
     """
     from dreamplace.flows.timing_factory import build_timing_propagation_op
-    from dreamplace.ops.placeio_ecc.timing_generation import timing_generation_lease
+    from dreamplace.ops.placeio_eccdb.timing_generation import timing_generation_lease
     from dreamplace.ops.timing_propagation.timing_propagation import (
         ARCS_INFO,
         LUTS_INFO,

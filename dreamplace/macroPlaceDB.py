@@ -28,7 +28,7 @@ import itertools
 import dreamplace.ops.fence_region.fence_region as fence_region
 from dreamplace.ops.openroad_handoff import OpenRoadHandoffController
 from dreamplace.ops.openroad_handoff import PlacementHandoffSession
-from dreamplace.ops.placeio_ecc.export_options import (
+from dreamplace.ops.placeio_eccdb.export_options import (
     PyDbExportOptions,
     resolve_flag,
     resolve_m2_density_weight,
@@ -58,11 +58,9 @@ def _load_placeio_ieda():
     return placeio_ieda
 
 
-def _load_placeio_ecc(engine="ecc"):
-    if engine == "eccdb":
-        from dreamplace.ops.placeio_eccdb import place_io
-    else:
-        from dreamplace.ops.placeio_ecc import place_io
+def _load_placeio_eccdb():
+    from dreamplace.ops.placeio_eccdb import place_io
+
     return place_io
 
 
@@ -781,23 +779,21 @@ class MacroPlaceDB(object):
                     profile.update(read_profile)
                 self.backend_caps = _openroad_backend_caps_dict()
             elif place_io_engine in {"ecc", "eccdb"}:
-                placeio_ecc = _load_placeio_ecc(place_io_engine)
+                placeio_eccdb = _load_placeio_eccdb()
                 stage_start = time.perf_counter()
-                self.rawdb = placeio_ecc.PlaceIOFunction.read(
+                self.rawdb = placeio_eccdb.PlaceIOFunction.read(
                     params,
                     self.data_manager,
                 )
                 profile["setup_rawdb_ecc_read_ms"] = (
                     time.perf_counter() - stage_start
                 ) * 1000.0
-                if self.rawdb.dm_inst is not None:
-                    self.get_dmInst_ptr = self.rawdb.dm_inst
                 stage_start = time.perf_counter()
-                self.pydb = placeio_ecc.PlaceIOFunction.pydb(self.rawdb)
+                self.pydb = placeio_eccdb.PlaceIOFunction.pydb(self.rawdb)
                 profile["setup_rawdb_ecc_pydb_export_ms"] = (
                     time.perf_counter() - stage_start
                 ) * 1000.0
-                self.backend_caps = placeio_ecc.PlaceIOFunction.backend_caps(self.rawdb)
+                self.backend_caps = placeio_eccdb.PlaceIOFunction.backend_caps(self.rawdb)
             else:
                 placeio_ieda = _load_placeio_ieda()
                 stage_start = time.perf_counter()
@@ -808,7 +804,7 @@ class MacroPlaceDB(object):
                 profile["setup_rawdb_ieda_read_ms"] = (
                     time.perf_counter() - stage_start
                 ) * 1000.0
-                self.get_dmInst_ptr = placeio_ieda.PlaceIOFunction.dm_inst(self.rawdb)
+                self.dm_inst = placeio_ieda.PlaceIOFunction.dm_inst(self.rawdb)
                 stage_start = time.perf_counter()
                 self.pydb = placeio_ieda.PlaceIOFunction.pydb(self.rawdb)
                 profile["setup_rawdb_pydb_export_ms"] = (
@@ -892,7 +888,7 @@ class MacroPlaceDB(object):
         return refresh_summary
 
     def native_place_io(self):
-        return _load_placeio_ecc(getattr(self.params, "place_io_engine", "ecc"))
+        return _load_placeio_eccdb()
 
     def buffering_metadata(self):
         metadata = getattr(self, "pydb", None)
@@ -902,7 +898,7 @@ class MacroPlaceDB(object):
         return int(np.count_nonzero(self.pydb.macro_writeback_candidate))
 
     def irt_egr_congestion(self, method, stage, resolve_congestion):
-        if getattr(self.params, "place_io_engine", "ieda") == "eccdb":
+        if getattr(self.params, "place_io_engine", "ieda") in {"ecc", "eccdb"}:
             return self.rawdb.session.compute_egr_congestion(
                 self.num_routing_grids_x, self.num_routing_grids_y, method, stage, resolve_congestion,
             )
@@ -913,10 +909,10 @@ class MacroPlaceDB(object):
     ):
         if self.rawdb is None or getattr(self.rawdb, "timing_enabled", False) is not True:
             raise RuntimeError("ECC refresh requires a timing-enabled native backend")
-        placeio_ecc = self.native_place_io()
+        placeio_eccdb = self.native_place_io()
 
         old_pydb = self.pydb
-        new_pydb, refresh_summary = placeio_ecc.PlaceIOFunction.refresh(
+        new_pydb, refresh_summary = placeio_eccdb.PlaceIOFunction.refresh(
             self.rawdb,
             refresh_mode=refresh_mode,
             rebuild_mode=rebuild_mode,
@@ -925,7 +921,7 @@ class MacroPlaceDB(object):
             new_pydb,
             rebuild_mode="all" if rebuild_mode == "full_rebuild" else rebuild_mode,
         )
-        self.backend_caps = placeio_ecc.PlaceIOFunction.backend_caps(self.rawdb)
+        self.backend_caps = placeio_eccdb.PlaceIOFunction.backend_caps(self.rawdb)
         refresh_summary = dict(refresh_summary or {})
         refresh_summary["rebuild"] = dict(rebuild_summary)
         refresh_summary["old_macro_pydb_id"] = id(old_pydb)
@@ -4531,7 +4527,7 @@ class MacroPlaceDB(object):
         @brief initialize data members from raw database 
         @param params parameters 
         """
-        from dreamplace.ops.placeio_ecc.hold_schema import read_hold_timing_schema
+        from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
 
         self.hold_timing_data = (
             read_hold_timing_schema(pydb)
@@ -4542,7 +4538,7 @@ class MacroPlaceDB(object):
             self.flat_lib_pin_min_rcap, self.flat_lib_pin_min_fcap = (
                 self.hold_timing_data.min_pin_caps
             )
-        columnar = getattr(params, "place_io_engine", "ieda") == "eccdb"
+        columnar = getattr(params, "place_io_engine", "ieda") in {"ecc", "eccdb"}
         array = np.asarray if columnar else np.array
         self.num_physical_nodes = pydb.num_nodes
         self.num_terminals = pydb.num_terminals
@@ -4725,7 +4721,7 @@ class MacroPlaceDB(object):
             self.sparse_timing_view = getattr(self.rawdb, "sparse_timing_view", None)
             self.start_points = array(pydb.start_points, dtype=np.int32)
             self.end_points = array(pydb.end_points, dtype=np.int32)
-            from dreamplace.ops.placeio_ecc.timing_schema import read_qualification_arrays
+            from dreamplace.ops.placeio_eccdb.timing_schema import read_qualification_arrays
             for name, values in read_qualification_arrays(pydb).items():
                 setattr(self, name, values)
             self.clock_pins = array(pydb.clock_pins, dtype=np.int32)
@@ -6212,8 +6208,8 @@ row height = %g, site width = %g
             if refresh_pydb:
                 self.refresh_from_openroad_bridge()
         elif place_io_engine in {"ecc", "eccdb"}:
-            placeio_ecc = self.native_place_io()
-            placeio_ecc.PlaceIOFunction.apply(self.rawdb, node_x, node_y)
+            placeio_eccdb = self.native_place_io()
+            placeio_eccdb.PlaceIOFunction.apply(self.rawdb, node_x, node_y)
         else:
             placeio_ieda = _load_placeio_ieda()
             placeio_ieda.PlaceIOFunction.apply(self.rawdb, node_x, node_y)
@@ -6249,14 +6245,14 @@ row height = %g, site width = %g
             logging.info("openroad write_sizing_back result=%s", result)
             return result
         if place_io_engine in {"ecc", "eccdb"}:
-            placeio_ecc = self.native_place_io()
-            result = placeio_ecc.PlaceIOFunction.apply_sizing(
+            placeio_eccdb = self.native_place_io()
+            result = placeio_eccdb.PlaceIOFunction.apply_sizing(
                 self.rawdb,
                 cell_ids,
                 cell_master_names,
             )
             self.last_sizing_writeback_summary = result
-            self.backend_caps = placeio_ecc.PlaceIOFunction.backend_caps(self.rawdb)
+            self.backend_caps = placeio_eccdb.PlaceIOFunction.backend_caps(self.rawdb)
             logging.info(
                 "ecc write_sizing_back ok=%s accepted=%s requested=%s rejected=%s",
                 result.get("ok"), result.get("accepted_count"),
@@ -6337,7 +6333,7 @@ row height = %g, site width = %g
             # Refresh captures committed native DBU geometry. The current pydb
             # still has the old masters until refresh rebuilds it.
             self.refresh_from_ecc_backend(
-                refresh_mode="incremental_sizing" if params.place_io_engine == "eccdb" else "full_rebuild",
+                refresh_mode="incremental_sizing" if params.place_io_engine in {"ecc", "eccdb"} else "full_rebuild",
                 rebuild_mode="full_rebuild",
             )
         elif recorder is not None and (engine != "openroad" or sizing_mode == "place_only"):

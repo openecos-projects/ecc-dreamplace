@@ -28,7 +28,7 @@ import math
 
 import numpy as np
 import torch
-from dreamplace.ops.placeio_ecc.sparse_timing_schema import SparseTimingView
+from dreamplace.ops.placeio_eccdb.sparse_timing_schema import SparseTimingView
 from dreamplace.ops.timing_propagation.action_cell_aat import apply_action_cell_aat
 from dreamplace.ops.timing_propagation.discrete_actions import DiscreteActionContext
 from dreamplace.ops.timing_propagation.sparse_timing import SparseTimingSchedule

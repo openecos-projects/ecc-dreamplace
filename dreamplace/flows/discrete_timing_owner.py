@@ -1892,7 +1892,7 @@ class DiscreteTimingOwner:
         model._virtual_cell_density_view = None
 
     def sync_native_sizing(self):
-        from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+        from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
         from dreamplace.ops.routability.gpugr_context import invalidate_route_state
 
         if str(self.params.place_io_engine) not in ("ecc", "eccdb"):

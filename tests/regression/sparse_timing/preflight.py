@@ -13,9 +13,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
-from dreamplace.ops.placeio_ecc.sparse_timing_schema import read_sparse_timing_view
+from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
+from dreamplace.ops.placeio_eccdb.sparse_timing_schema import read_sparse_timing_view
 
 BASE_FIELDS = (
     "pin_names",
@@ -119,48 +121,29 @@ def run(args, *, export=None):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(Path(source).resolve())
     native = load_native(args.native_module, args.ecc_root)
-    from chipcompiler.tools.ecc.module import ECCToolsModule
-
     print("NATIVE_MODULE", native.__file__, flush=True)
-    module = ECCToolsModule()
     start = time.perf_counter()
     os.chdir(args.output)
     try:
-        for name in ("output", "feature"):
-            (args.output / name).mkdir()
-        measured(
-            "init_config", module.init_config, "", args.output / "output", args.output / "feature"
+        database = measured(
+            "open_lef_def", native.eccdb.Database.open_lef_def,
+            [inputs["tech_lef"], *inputs["lefs"]], inputs["def"],
         )
-        measured("read_techlef", module.init_techlef, inputs["tech_lef"])
-        measured("read_lefs", module.init_lefs, inputs["lefs"])
-        if not measured("read_def", module.read_def, inputs["def"]):
-            raise RuntimeError("native DEF read failed")
-        summary = measured(
-            "prepare_timing",
-            module.prepare_place_timing,
-            {
-                "lib_paths": inputs["libs"],
+        params = SimpleNamespace(
+            with_sta=True,
+            timing_hold_enabled=True,
+            design_inputs={
+                "lib": inputs["libs"],
                 "sdc": inputs["sdc"],
                 "spef": inputs.get("spef", ""),
                 "work_dir": args.output / "sta",
                 "thread_number": args.threads,
-                "max_paths": 20,
-                "timing_mode": args.timing_mode,
-                "config": inputs.get("sta_config", ""),
+                "timing_model_only": args.timing_mode == "model_only",
             },
         )
-        pydb = measured(
-            "materialize",
-            module.pydb,
-            module.get_dmInst_ptr(),
-            512,
-            512,
-            routability_opt_flag=False,
-            with_sta=True,
-            timing_model_only=args.timing_mode == "model_only",
-        )
-        provenance["timing_summary"] = summary
-        provenance["native_preparation"] = pydb.timing_preparation
+        backend = measured("materialize", PlaceIOFunction.read, params, database)
+        pydb = backend.pydb
+        provenance["native_preparation"] = pydb.timing_preparation_mode
         provenance["schema_version"] = pydb.timing_schema_version
         provenance["pin_count"] = len(pydb.pin_names)
         provenance["endpoint_count"] = len(pydb.end_points)
@@ -178,7 +161,6 @@ def run(args, *, export=None):
     finally:
         provenance["elapsed_seconds"] = time.perf_counter() - start
         report.write_text(json.dumps(provenance, indent=2))
-        module.close()
 
 
 def main():

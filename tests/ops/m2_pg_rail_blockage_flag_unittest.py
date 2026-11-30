@@ -8,32 +8,35 @@ import numpy as np
 
 from dreamplace import macroPlaceDB as macro_place_db_module  # noqa: E402
 from dreamplace.macroPlaceDB import MacroPlaceDB  # noqa: E402
-from dreamplace.ops.placeio_ecc.export_options import resolve_flag
-from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+from dreamplace.ops.placeio_eccdb.export_options import resolve_flag
+from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
 
 
-class FakeEccModule:
+class FixtureDatabase:
+    pass
+
+
+class PlaceSession:
     calls = []
 
-    def get_dmInst_ptr(self):
-        return "dm-inst-ptr"
+    def __init__(self, database, options):
+        assert isinstance(database, FixtureDatabase)
+        self.calls.append((
+            options["grid_x"],
+            options["grid_y"],
+            options["with_routability"],
+            options["include_m2_pg_rail_blockage"],
+            options["include_m2_pg_rail_density"],
+        ))
 
-    def pydb(self, db, bins_x, bins_y, routability, with_sta,
-             include_m2_pg_rail_blockage=False, include_m2_pg_rail_density=True):
-        self.calls.append((db, bins_x, bins_y, routability, with_sta,
-                           include_m2_pg_rail_blockage, include_m2_pg_rail_density))
-        return object()
-
-    def write_placement_back(self, *args):
-        raise AssertionError("export must not mutate placement")
-
-    def def_save(self, *args):
-        raise AssertionError("export must not save a DEF")
+    def physical_table(self, *, fresh):
+        assert not fresh
+        return types.SimpleNamespace(node_names=[], pin_names=[], net_names=[])
 
 
 class M2PgRailBlockageFlagTest(unittest.TestCase):
     def setUp(self):
-        FakeEccModule.calls = []
+        PlaceSession.calls = []
 
     def _make_params(self, **overrides):
         params = {
@@ -47,7 +50,7 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
         return types.SimpleNamespace(**params)
 
     def _run_setup_rawdb(self, params):
-        return PlaceIOFunction.read(params, FakeEccModule())
+        return PlaceIOFunction.read(params, FixtureDatabase())
 
     def test_schema_defaults_disable_hard_blockage_and_enable_soft_density(self):
         params_path = os.path.join(
@@ -81,19 +84,19 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             self._make_params(ieda_m2_pg_rail_blockage_flag=0)
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, False, True),
+            PlaceSession.calls[0],
+            (7, 11, True, False, True),
         )
 
     def test_setup_rawdb_defaults_missing_hard_flag_to_disabled_with_soft_density_on(self):
         self._run_setup_rawdb(self._make_params())
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, False, True),
+            PlaceSession.calls[0],
+            (7, 11, True, False, True),
         )
 
     def test_setup_rawdb_hard_flag_on_disables_soft_density_collection(self):
@@ -101,10 +104,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             self._make_params(ieda_m2_pg_rail_blockage_flag=1)
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, True, False),
+            PlaceSession.calls[0],
+            (7, 11, True, True, False),
         )
 
     def test_setup_rawdb_zero_soft_density_weight_disables_density_collection(self):
@@ -115,10 +118,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             )
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, False, False),
+            PlaceSession.calls[0],
+            (7, 11, True, False, False),
         )
 
     def test_legalization_blockage_collects_boxes_when_soft_weight_is_zero(self):
@@ -130,10 +133,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             )
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, False, True),
+            PlaceSession.calls[0],
+            (7, 11, True, False, True),
         )
 
     def test_pa_refine_collects_boxes_when_soft_weight_is_zero(self):
@@ -145,10 +148,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             )
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, False, True),
+            PlaceSession.calls[0],
+            (7, 11, True, False, True),
         )
 
     def test_global_hard_blockage_prevents_duplicate_legalization_collection(self):
@@ -160,10 +163,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             )
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, True, False),
+            PlaceSession.calls[0],
+            (7, 11, True, True, False),
         )
 
     def test_global_hard_blockage_allows_pa_refine_geometry_collection(self):
@@ -175,10 +178,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             )
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, True, True),
+            PlaceSession.calls[0],
+            (7, 11, True, True, True),
         )
 
     def test_iopin_density_weight_does_not_affect_m2_pg_rail_flag(self):
@@ -186,10 +189,10 @@ class M2PgRailBlockageFlagTest(unittest.TestCase):
             self._make_params(ieda_m2_pg_rail_blockage_flag=0, iopin_density_weight=3.0)
         )
 
-        self.assertEqual(len(FakeEccModule.calls), 1)
+        self.assertEqual(len(PlaceSession.calls), 1)
         self.assertEqual(
-            FakeEccModule.calls[0],
-            ("dm-inst-ptr", 7, 11, 1, 0, False, True),
+            PlaceSession.calls[0],
+            (7, 11, True, False, True),
         )
 
     def test_flag_resolver_accepts_numeric_and_text_boolean_values(self):

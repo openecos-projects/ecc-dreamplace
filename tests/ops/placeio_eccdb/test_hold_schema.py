@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from dreamplace.ops.placeio_ecc.hold_schema import read_hold_timing_schema
+from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
 
 
 @pytest.fixture

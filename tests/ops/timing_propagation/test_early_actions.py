@@ -9,7 +9,7 @@ import torch
 from dreamplace.flows.hold_objective import HoldObjective
 from dreamplace.flows.hold_rc import HoldRC
 from dreamplace.ops.discrete_gradient_topk.quad_gradient_topk import ACTION_NAMES
-from dreamplace.ops.placeio_ecc.hold_schema import HoldContext, HoldLaunch, HoldTimingData
+from dreamplace.ops.placeio_eccdb.hold_schema import HoldContext, HoldLaunch, HoldTimingData
 from dreamplace.ops.timing_propagation.discrete_actions import DiscreteActionContext
 from dreamplace.ops.timing_propagation.early_propagation import EarlyPropagation
 

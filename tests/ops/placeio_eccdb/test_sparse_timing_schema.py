@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from dreamplace.ops.placeio_ecc.sparse_timing_schema import (
+from dreamplace.ops.placeio_eccdb.sparse_timing_schema import (
     STATE_KEYS,
     model_digest,
     model_rule_units,

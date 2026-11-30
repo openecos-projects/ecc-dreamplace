@@ -81,7 +81,7 @@ class BackendCaps:
                 supports_buffer_commit=False,
                 supports_committed_refresh=False,
                 supports_tcl_save=True,
-                coordinate_source="eccdb" if backend == "eccdb" else "ecc_idb",
+                coordinate_source="eccdb" if backend in {"ecc", "eccdb"} else "ecc_idb",
                 sta_reference_role="native_current_main",
                 parasitics_initialization=(
                     parasitics_initialization or "configured_spef_or_none"
@@ -101,7 +101,7 @@ class BackendCaps:
             supports_buffer_commit=False,
             supports_committed_refresh=False,
             supports_tcl_save=True,
-            coordinate_source="eccdb" if backend == "eccdb" else "ecc_idb",
+            coordinate_source="eccdb" if backend in {"ecc", "eccdb"} else "ecc_idb",
             sta_reference_role="none",
             parasitics_initialization="none",
             sta_state_status="unavailable",

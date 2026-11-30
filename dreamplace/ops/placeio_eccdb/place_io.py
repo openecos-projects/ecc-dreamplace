@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
-from dreamplace.ops.placeio_ecc.export_options import PyDbExportOptions
-from dreamplace.ops.placeio_ecc.place_io import ECCPlaceIOBackend, PlaceIOFunction as LegacyPlaceIO
+from dreamplace.ops.placeio_eccdb.export_options import PyDbExportOptions
+from .backend_caps import DEFAULT_BACKEND_CAPS
 
 
 def write_def(database, filename):
@@ -122,10 +122,10 @@ class ColumnarPlaceTable:
         }
 
 
-class EccdbPlaceIOBackend(ECCPlaceIOBackend):
+class EccdbPlaceIOBackend:
     """ECC timing/mutation protocol backed by a live EccDB Database."""
 
-    def __init__(self, database, params, workspace):
+    def __init__(self, database, params):
         PlaceSession = importlib.import_module(type(database).__module__).PlaceSession
 
         self.database = database
@@ -150,13 +150,12 @@ class EccdbPlaceIOBackend(ECCPlaceIOBackend):
             "timing_model_only": getattr(params, "timing_rc_mode", "placement") == "gr"
             or bool(inputs.get("timing_model_only")),
         })
-        super().__init__(
-            module=self, workspace=workspace, dm_inst=None, pydb=None,
-            backend_caps=ecc_backend_caps(timing=timing, backend="eccdb"),
-            timing_enabled=timing, hold_enabled=hold, timing_inputs=inputs,
-            route_num_bins_x=grid_x, route_num_bins_y=grid_y,
-            with_routability=routability, export_options=export,
-        )
+        self.pydb = None
+        self.timing_enabled = timing
+        self.hold_enabled = hold
+        self.backend_caps = ecc_backend_caps(timing=timing, backend="eccdb")
+        self.refresh_generation = 0
+        self.sparse_timing_view = None
         self.read_tables("full_rebuild")
 
     def read_tables(self, mode):
@@ -170,11 +169,11 @@ class EccdbPlaceIOBackend(ECCPlaceIOBackend):
                     setattr(timing, name, np.asarray(value, dtype=np.bool_))
         table = ColumnarPlaceTable(geometry, timing, self)
         if timing is not None:
-            from dreamplace.ops.placeio_ecc.timing_schema import validate_timing_schema
+            from dreamplace.ops.placeio_eccdb.timing_schema import validate_timing_schema
 
             self.sparse_timing_view = validate_timing_schema(table)
             if self.hold_enabled:
-                from dreamplace.ops.placeio_ecc.hold_schema import read_hold_timing_schema
+                from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
 
                 read_hold_timing_schema(table)
             self.backend_caps = replace(
@@ -240,11 +239,99 @@ class EccdbPlaceIOBackend(ECCPlaceIOBackend):
         return rows
 
 
-class PlaceIOFunction(LegacyPlaceIO):
+class PlaceIOFunction:
+    @staticmethod
+    def _promote(raw_db, **changes):
+        raw_db.backend_caps = replace(raw_db.backend_caps, **changes)
+
+    @staticmethod
+    def pydb(raw_db):
+        return raw_db.pydb
+
+    @staticmethod
+    def backend_caps(raw_db=None):
+        if isinstance(raw_db, EccdbPlaceIOBackend):
+            return raw_db.backend_caps.to_dict()
+        return DEFAULT_BACKEND_CAPS.to_dict()
+
+    @staticmethod
+    def write_def(raw_db, filename):
+        return raw_db.def_save(filename)
+
+    @staticmethod
+    def write_tcl(raw_db, filename):
+        return raw_db.tcl_save(filename)
+
+    @staticmethod
+    def write_verilog(raw_db, filename):
+        return raw_db.verilog_save(filename)
+
+    @staticmethod
+    def apply_sizing(raw_db, cell_ids, cell_master_names, *, current_cell_ids=None):
+        if not raw_db.timing_enabled:
+            raise RuntimeError("ECC backend does not support sizing writeback")
+        pydb = raw_db.pydb
+        if len(cell_ids) != len(pydb.inst_main_id):
+            raise ValueError("sizing target count does not match ECC PyPlaceDB nodes")
+        if current_cell_ids is not None and len(current_cell_ids) != len(cell_ids):
+            raise ValueError("sizing source count does not match target nodes")
+        node_ids = []
+        target_names = []
+        for node_id, target_id in enumerate(cell_ids):
+            target_id = int(target_id)
+            main_id = int(pydb.inst_main_id[node_id])
+            if main_id < 0:
+                if target_id >= 0:
+                    raise ValueError(f"node {node_id} has no Liberty family")
+                continue
+            start = int(pydb.main_id_2_cell_id_start[main_id])
+            end = int(pydb.main_id_2_cell_id_start[main_id + 1])
+            current_id = (
+                start + int(pydb.inst_libcell_offset[node_id])
+                if current_cell_ids is None else int(current_cell_ids[node_id])
+            )
+            if target_id == current_id:
+                continue
+            if not start <= target_id < end or target_id >= len(cell_master_names):
+                raise ValueError(f"node {node_id} sizing target is outside its Liberty family")
+            node_ids.append(node_id)
+            target_names.append(cell_master_names[target_id])
+        if not node_ids:
+            return {"ok": True, "accepted_count": 0, "requested_count": 0, "rejected_count": 0}
+        try:
+            summary = dict(pydb.apply_sizing(node_ids, target_names) or {})
+        except AttributeError as exc:
+            raise RuntimeError("ECC native PyPlaceDB has no sizing transaction") from exc
+        summary["requested_count"] = len(node_ids)
+        if (
+            bool(summary.get("ok"))
+            and int(summary.get("accepted_count", 0) or 0) == len(node_ids)
+        ):
+            PlaceIOFunction._promote(raw_db, supports_apply_sizing=True)
+        return summary
+
+    @staticmethod
+    def apply_buffer_actions(raw_db, actions, action_digest):
+        if not raw_db.timing_enabled:
+            raise RuntimeError("ECC backend does not support buffer commit")
+        try:
+            summary = dict(raw_db.pydb.apply_buffer_actions(list(actions), action_digest))
+        except AttributeError as exc:
+            raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
+        for kind in ("accepted", "rejected", "failed"):
+            summary[f"{kind}_action_count"] = int(summary[f"{kind}_count"])
+        if (
+            str(summary.get("status") or "") in {"accepted", "ok"}
+            and int(summary.get("accepted_count", 0) or 0) > 0
+        ):
+            PlaceIOFunction._promote(raw_db, supports_buffer_commit=True)
+        return summary
+
+
     @staticmethod
     def read(params, data_manager):
         database = getattr(data_manager, "eccdb_database", data_manager)
-        return EccdbPlaceIOBackend(database, params, str(getattr(data_manager, "dir_workspace", "")))
+        return EccdbPlaceIOBackend(database, params)
 
     @staticmethod
     def apply(raw_db, x, y):

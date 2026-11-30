@@ -132,7 +132,7 @@ T compute_reorder_hpwl(const DetailedPlaceDB<T>& db, KReorderState<T>& state,
          node2pin_id < db.flat_node2pin_start_map[node_id + 1]; ++node2pin_id) {
       int node_pin_id = db.flat_node2pin_map[node2pin_id];
       int net_id = db.pin2net_map[node_pin_id];
-      if (db.net_mask[net_id] && !state.net_markers[net_id]) {
+      if (db.active_net(net_id) && !state.net_markers[net_id]) {
         T bxl = db.xh;
         T bxh = db.xl;
         for (int net2pin_id = db.flat_net2pin_start_map[net_id];

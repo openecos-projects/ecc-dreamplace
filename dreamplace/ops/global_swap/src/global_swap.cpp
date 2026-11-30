@@ -33,7 +33,7 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int max_iters) {
          node2pin_id < db.flat_node2pin_start_map[node_id + 1]; ++node2pin_id) {
       int node_pin_id = db.flat_node2pin_map[node2pin_id];
       int net_id = db.pin2net_map[node_pin_id];
-      if (db.net_mask[net_id]) {
+      if (db.active_net(net_id)) {
         Box<T> box(db.xh, db.yh, db.xl, db.yl);
         for (int net2pin_id = db.flat_net2pin_start_map[net_id];
              net2pin_id < db.flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
@@ -73,7 +73,7 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int max_iters) {
          ++node2pin_id) {
       int node_pin_id = db.flat_node2pin_map[node2pin_id];
       int net_id = db.pin2net_map[node_pin_id];
-      if (db.net_mask[net_id]) {
+      if (db.active_net(net_id)) {
         Box<T> box(db.xh, db.yh, db.xl, db.yl);
         // when encounter nets that have both node_id and target_node_id
         // skip them

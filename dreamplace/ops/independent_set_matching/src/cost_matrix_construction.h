@@ -71,7 +71,7 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
             box.yl = db.yh;
             box.xh = db.xl;
             box.yh = db.yl;
-            if (db.net_mask[net_id])
+            if (db.active_net(net_id))
             {
                 for (int net2pin_id = db.flat_net2pin_start_map[net_id]; net2pin_id < db.flat_net2pin_start_map[net_id+1]; ++net2pin_id)
                 {
@@ -114,7 +114,7 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
                         int node_pin_id = db.flat_node2pin_map[node2pin_id];
                         int net_id = db.pin2net_map[node_pin_id];
                         const Box<T>& box = bboxes[idx];
-                        if (db.net_mask[net_id])
+                        if (db.active_net(net_id))
                         {
                             T xxl = target_x;
                             T yyl = target_y;

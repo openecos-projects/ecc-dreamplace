@@ -17,10 +17,24 @@ void compute_row_conflict_graph(const DetailedPlaceDBType& db,
 {
     // adjacency matrix 
     state_adjacency_matrix.assign(db.num_sites_y*db.num_sites_y, 0);
+    auto mark_row_conflict = [&](int row_id1, int row_id2) {
+        unsigned char& e1 = state_adjacency_matrix.at(row_id1 * db.num_sites_y + row_id2);
+        unsigned char& e2 = state_adjacency_matrix.at(row_id2 * db.num_sites_y + row_id1);
+        if (!e1)
+        {
+#pragma omp atomic
+            e1 |= 1;
+        }
+        if (!e2)
+        {
+#pragma omp atomic
+            e2 |= 1;
+        }
+    };
 #pragma omp parallel for num_threads(num_threads) schedule(dynamic, 1)
     for (int net_id = 0; net_id < db.num_nets; ++net_id)
     {
-        if (db.net_mask[net_id])
+        if (db.active_net(net_id))
         {
             int net2pin_start = db.flat_net2pin_start_map[net_id]; 
             int net2pin_end = db.flat_net2pin_start_map[net_id+1];
@@ -30,32 +44,30 @@ void compute_row_conflict_graph(const DetailedPlaceDBType& db,
                 int node_id1 = db.pin2node_map[net_pin_id1];
                 if (node_id1 < db.num_movable_nodes)
                 {
-                    int row_id1 = floorDiv(db.y[node_id1]-db.yl, db.row_height); 
-                    row_id1 = std::min(std::max(row_id1, 0), db.num_sites_y-1);
+                    int row_id1 = db.pos2site_y(db.y[node_id1]);
                     for (int net2pin_id2 = net2pin_id1; net2pin_id2 < net2pin_end; ++net2pin_id2)
                     {
                         int net_pin_id2 = db.flat_net2pin_map[net2pin_id2];
                         int node_id2 = db.pin2node_map[net_pin_id2];
                         if (node_id2 < db.num_movable_nodes)
                         {
-                            int row_id2 = floorDiv(db.y[node_id2]-db.yl, db.row_height); 
-                            row_id2 = std::min(std::max(row_id2, 0), db.num_sites_y-1);
-                            unsigned char& adjacency_matrix_element1 = state_adjacency_matrix.at(row_id1*db.num_sites_y + row_id2); 
-                            unsigned char& adjacency_matrix_element2 = state_adjacency_matrix.at(row_id2*db.num_sites_y + row_id1); 
-                            if (!adjacency_matrix_element1)
-                            {
-#pragma omp atomic 
-                                adjacency_matrix_element1 |= 1; 
-                            }
-                            if (!adjacency_matrix_element2)
-                            {
-#pragma omp atomic 
-                                adjacency_matrix_element2 |= 1; 
-                            }
+                            mark_row_conflict(row_id1, db.pos2site_y(db.y[node_id2]));
                         }
                     }
                 }
             }
+        }
+    }
+    if (db.has_star_pairs())
+    {
+#pragma omp parallel for num_threads(num_threads) schedule(dynamic, 1)
+        for (int node_id1 = 0; node_id1 < db.num_movable_nodes; ++node_id1)
+        {
+            int row_id1 = db.pos2site_y(db.y[node_id1]);
+            db.any_star_pair_neighbor(node_id1, db.num_movable_nodes, [&](int node_id2) {
+                mark_row_conflict(row_id1, db.pos2site_y(db.y[node_id2]));
+                return false;
+            });
         }
     }
 #ifdef DEBUG

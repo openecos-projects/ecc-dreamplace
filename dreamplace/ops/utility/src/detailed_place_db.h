@@ -155,8 +155,30 @@ struct DetailedPlaceDB {
   inline T net_weight(int net_id) const {
     return (net_weights != nullptr) ? net_weights[net_id] : (T)1;
   }
+  inline bool active_net(int net_id) const {
+    return net_mask[net_id] && net_weight(net_id) > (T)0;
+  }
+  inline bool critical_net(int net_id) const {
+    return net_weights != nullptr && net_weights[net_id] > (T)1 + (T)1e-5;
+  }
   inline bool has_star_pairs() const {
     return flat_node2star_pair_start != nullptr && num_star_pairs > 0;
+  }
+  template <typename Fn>
+  inline bool any_star_pair_neighbor(int node_id, int max_node_id,
+                                     Fn&& pred) const {
+    if (!has_star_pairs() || node_id < 0 || node_id >= num_movable_nodes) {
+      return false;
+    }
+    for (int sp_idx = flat_node2star_pair_start[node_id];
+         sp_idx < flat_node2star_pair_start[node_id + 1]; ++sp_idx) {
+      int other_node_id = pin2node_map[star_pair_other_pin[sp_idx]];
+      if (other_node_id >= 0 && other_node_id < max_node_id &&
+          pred(other_node_id)) {
+        return true;
+      }
+    }
+    return false;
   }
   /// @brief Evaluate 1st+2nd-order StarTdp pair cost for node_id at (node_xl, node_yl).
   /// If other_node_id == target_node_id, uses (target_node_xl, target_node_yl).

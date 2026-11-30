@@ -229,7 +229,7 @@ T compute_pair_hpwl_general(const DetailedPlaceDB<T>& db,
   for (; node2pin_id < node2pin_id_end; ++node2pin_id) {
     int node_pin_id = db.flat_node2pin_map[node2pin_id];
     int net_id = db.pin2net_map[node_pin_id];
-    if (db.net_mask[net_id]) {
+    if (db.active_net(net_id)) {
       Box<T> box(db.xh, db.yh, db.xl, db.yl);
       int net2pin_id = db.flat_net2pin_start_map[net_id];
       const int net2pin_id_end = db.flat_net2pin_start_map[net_id + 1];
@@ -347,7 +347,7 @@ void mark_dependent_nodes(const DetailedPlaceDBType& db,
        ++node2pin_id) {
     int node_pin_id = db.flat_node2pin_map[node2pin_id];
     int net_id = db.pin2net_map[node_pin_id];
-    if (db.net_mask[net_id]) {
+    if (db.active_net(net_id)) {
       int net2pin_start = db.flat_net2pin_start_map[net_id];
       int net2pin_end = db.flat_net2pin_start_map[net_id + 1];
       for (int net2pin_id = net2pin_start; net2pin_id < net2pin_end;

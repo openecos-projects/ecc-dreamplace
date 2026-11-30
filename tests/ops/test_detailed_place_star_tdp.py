@@ -294,6 +294,72 @@ class TestDetailedPlaceStarTdp(unittest.TestCase):
                 out_ism_star = ism(pos.clone(), star_pairs=sp)
                 self.assertLess(min(out_ism_star[1].item(), out_ism_star[4].item()), 20.0)
 
+    def test_ism_prevents_overshoot_on_long_star_pair_and_skips_zero_weight_clock(self):
+        from dreamplace.ops.independent_set_matching import independent_set_matching
+
+        dtype = torch.float64
+        # Movable registers 0 (x=10) and 6 (x=90) separated by 80 > skip_threshold (~20.3),
+        # with 5 dummy slots (x=30, 50 in row 0; x=10, 30, 50 in row 1) so 2 sets of size 3 form.
+        # Net 0 (pins 0,1): critical pair (0 <-> 6); Net 1 (pins 2..8): 0-weight clock net on all 7.
+        pos = torch.tensor(
+            [10.0, 30.0, 50.0, 10.0, 30.0, 50.0, 90.0, 0.0, 0.0, 0.0, 10.0, 10.0, 10.0, 0.0],
+            dtype=dtype,
+        )
+        node_size_x = torch.full((7,), 5.0, dtype=dtype)
+        node_size_y = torch.full((7,), 10.0, dtype=dtype)
+        flat_net2pin_map = torch.tensor([0, 1, 2, 3, 4, 5, 6, 7, 8], dtype=torch.int32)
+        flat_net2pin_start_map = torch.tensor([0, 2, 9], dtype=torch.int32)
+        pin2net_map = torch.tensor([0, 0, 1, 1, 1, 1, 1, 1, 1], dtype=torch.int32)
+        flat_node2pin_map = torch.tensor([0, 2, 3, 4, 5, 6, 7, 1, 8], dtype=torch.int32)
+        flat_node2pin_start_map = torch.tensor([0, 2, 3, 4, 5, 6, 7, 9], dtype=torch.int32)
+        pin2node_map = torch.tensor([0, 6, 0, 1, 2, 3, 4, 5, 6], dtype=torch.int32)
+        pin_offset_x = torch.zeros(9, dtype=dtype)
+        pin_offset_y = torch.zeros(9, dtype=dtype)
+        net_mask = torch.ones(2, dtype=torch.uint8)
+        net_weights = torch.tensor([1.0, 0.0], dtype=dtype)
+        star_pairs = StarPairCSR(
+            node_start=torch.tensor([0, 1, 1, 1, 1, 1, 1, 2], dtype=torch.int32),
+            self_pin=torch.tensor([0, 1], dtype=torch.int32),
+            other_pin=torch.tensor([1, 0], dtype=torch.int32),
+            coeff_a=torch.tensor([3.0, 3.0], dtype=dtype),
+            coeff_b=torch.tensor([0.1, 0.1], dtype=dtype),
+        )
+        for algo in ("concurrent", "sequential"):
+            ism = independent_set_matching.IndependentSetMatching(
+                node_size_x=node_size_x,
+                node_size_y=node_size_y,
+                flat_region_boxes=torch.zeros(0, dtype=dtype),
+                flat_region_boxes_start=torch.zeros(1, dtype=torch.int32),
+                node2fence_region_map=torch.zeros(7, dtype=torch.int32),
+                flat_net2pin_map=flat_net2pin_map,
+                flat_net2pin_start_map=flat_net2pin_start_map,
+                pin2net_map=pin2net_map,
+                flat_node2pin_map=flat_node2pin_map,
+                flat_node2pin_start_map=flat_node2pin_start_map,
+                pin2node_map=pin2node_map,
+                pin_offset_x=pin_offset_x,
+                pin_offset_y=pin_offset_y,
+                net_mask=net_mask,
+                xl=0.0,
+                yl=0.0,
+                xh=2000.0,
+                yh=30.0,
+                site_width=1.0,
+                row_height=10.0,
+                num_bins_x=16,
+                num_bins_y=16,
+                num_movable_nodes=7,
+                num_terminal_NIs=0,
+                num_filler_nodes=0,
+                batch_size=16,
+                set_size=3,
+                max_iters=2,
+                algorithm=algo,
+            )
+            out = ism(pos.clone(), net_weights=net_weights, star_pairs=star_pairs)
+            new_dist = abs(out[0].item() - out[6].item()) + abs(out[7].item() - out[13].item())
+            self.assertLess(new_dist, 80.0)
+
 
 if __name__ == "__main__":
     unittest.main()

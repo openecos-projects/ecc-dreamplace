@@ -501,7 +501,12 @@ def evaluate_detailed_place_guidance(
     tns_val = float(tns.detach().cpu().item()) if torch.is_tensor(tns) else float(tns)
 
     clk_ids = None
-    zero_clk = bool(getattr(params, "zero_clock_net_weight_flag", 0))
+    dp_zero_clk = getattr(params, "detailed_place_zero_clock_net_weight_flag", None)
+    zero_clk = (
+        bool(int(dp_zero_clk))
+        if dp_zero_clk is not None
+        else bool(getattr(params, "zero_clock_net_weight_flag", 0))
+    )
     lock_clk = bool(getattr(params, "detailed_place_lock_clock_tree_flag", 1))
     seq_max_disp_rows = float(
         getattr(params, "detailed_place_sequential_max_disp_rows", 14.0)

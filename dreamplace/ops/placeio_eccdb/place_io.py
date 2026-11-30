@@ -152,7 +152,7 @@ class EccdbPlaceIOBackend(ECCPlaceIOBackend):
         })
         super().__init__(
             module=self, workspace=workspace, dm_inst=None, pydb=None,
-            backend_caps=ecc_backend_caps(timing=timing),
+            backend_caps=ecc_backend_caps(timing=timing, backend="eccdb"),
             timing_enabled=timing, hold_enabled=hold, timing_inputs=inputs,
             route_num_bins_x=grid_x, route_num_bins_y=grid_y,
             with_routability=routability, export_options=export,
@@ -178,14 +178,14 @@ class EccdbPlaceIOBackend(ECCPlaceIOBackend):
 
                 read_hold_timing_schema(table)
             self.backend_caps = replace(
-                ecc_backend_caps(timing=True, parasitics_initialization=timing.timing_parasitics_initialization),
-                coordinate_source="eccdb",
+                ecc_backend_caps(
+                    timing=True, parasitics_initialization=timing.timing_parasitics_initialization,
+                    backend="eccdb",
+                ),
                 supports_apply_sizing=True,
                 supports_buffer_commit=True,
                 supports_committed_refresh=True,
             )
-        else:
-            self.backend_caps = replace(self.backend_caps, coordinate_source="eccdb")
         self.pydb = table
         return table
 

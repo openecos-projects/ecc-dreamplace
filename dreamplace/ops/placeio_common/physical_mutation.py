@@ -8,7 +8,7 @@ def write_native_def(placedb, filename):
     backend = _capabilities(placedb).get("backend")
     if backend == "openroad":
         return placedb.openroad_bridge.write_def(str(filename))
-    if backend == "ecc":
+    if backend in ("ecc", "eccdb"):
         from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
 
         return PlaceIOFunction.write_def(placedb.rawdb, str(filename))
@@ -160,7 +160,7 @@ class ECCBufferMutationBackend:
             return {
                 "status": "disabled",
                 "reason": "commit_not_requested",
-                "backend": "ecc",
+                "backend": self.caps["backend"],
                 "backend_capabilities": dict(self.caps),
                 "commit_enabled": False,
                 "action_count": len(getattr(request, "actions", ()) or ()),
@@ -175,7 +175,7 @@ class ECCBufferMutationBackend:
             return {
                 "status": "skipped",
                 "reason": "no_projected_buffer_actions",
-                "backend": "ecc",
+                "backend": self.caps["backend"],
                 "backend_capabilities": dict(self.caps),
                 "commit_enabled": True,
                 "action_count": 0,
@@ -199,7 +199,7 @@ class ECCBufferMutationBackend:
         )
         summary.update(
             {
-                "backend": "ecc",
+                "backend": self.caps["backend"],
                 "backend_capabilities": dict(self.caps),
             }
         )
@@ -266,6 +266,6 @@ def physical_mutation_backend_for(placedb):
     caps = _capabilities(placedb)
     if str(caps.get("backend") or "").lower() == "openroad":
         return OpenRoadBufferMutationBackend(placedb, caps)
-    if str(caps.get("backend") or "").lower() == "ecc":
+    if str(caps.get("backend") or "").lower() in ("ecc", "eccdb"):
         return ECCBufferMutationBackend(placedb, caps)
     return UnsupportedBufferMutationBackend(placedb, caps)

@@ -63,11 +63,11 @@ class BackendCaps:
         )
 
     @classmethod
-    def ecc(cls, *, timing=False, parasitics_initialization=None):
+    def ecc(cls, *, timing=False, parasitics_initialization=None, backend="ecc"):
         """Capability contract for the native ecc-tools Python module."""
         if timing:
             return cls(
-                backend="ecc",
+                backend=backend,
                 has_sta=True,
                 supports_sta_pydb=True,
                 has_libcell_timing=True,
@@ -81,7 +81,7 @@ class BackendCaps:
                 supports_buffer_commit=False,
                 supports_committed_refresh=False,
                 supports_tcl_save=True,
-                coordinate_source="ecc_idb",
+                coordinate_source="eccdb" if backend == "eccdb" else "ecc_idb",
                 sta_reference_role="native_current_main",
                 parasitics_initialization=(
                     parasitics_initialization or "configured_spef_or_none"
@@ -89,7 +89,7 @@ class BackendCaps:
                 sta_state_status="validated_native_export",
             )
         return cls(
-            backend="ecc",
+            backend=backend,
             has_sta=False,
             supports_sta_pydb=False,
             has_libcell_timing=False,
@@ -101,7 +101,7 @@ class BackendCaps:
             supports_buffer_commit=False,
             supports_committed_refresh=False,
             supports_tcl_save=True,
-            coordinate_source="ecc_idb",
+            coordinate_source="eccdb" if backend == "eccdb" else "ecc_idb",
             sta_reference_role="none",
             parasitics_initialization="none",
             sta_state_status="unavailable",
@@ -119,8 +119,8 @@ def openroad_backend_caps():
     return BackendCaps.openroad()
 
 
-def ecc_backend_caps(*, timing=False, parasitics_initialization=None):
+def ecc_backend_caps(*, timing=False, parasitics_initialization=None, backend="ecc"):
     return BackendCaps.ecc(
-        timing=timing,
+        timing=timing, backend=backend,
         parasitics_initialization=parasitics_initialization,
     )

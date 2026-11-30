@@ -1897,7 +1897,30 @@ class DiscreteTimingOwner:
         model._virtual_cell_density_view = None
 
     def sync_native_sizing(self):
-        return sync_owner_native_sizing(self)
+        from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+        from dreamplace.ops.routability.gpugr_context import invalidate_route_state
+
+        if str(self.params.place_io_engine) not in ("ecc", "eccdb"):
+            raise ValueError("inflation S5B1 requires the ECC native backend")
+        targets = self.data.inst_cell_id.detach().cpu()
+        changed = int((targets != self.native_cell_ids).sum())
+        if not changed:
+            return {"ok": True, "accepted_count": 0, "requested_count": 0}
+        names = [
+            name.decode() if isinstance(name, bytes) else str(name)
+            for name in self.placedb.flat_libcell_names
+        ]
+        summary = PlaceIOFunction.apply_sizing(
+            self.placedb.rawdb,
+            targets.numpy(),
+            names,
+            current_cell_ids=self.native_cell_ids.numpy(),
+        )
+        if not summary.get("ok") or int(summary.get("accepted_count", 0)) != changed:
+            raise RuntimeError(f"S5B1 native sizing transaction failed: {summary}")
+        self.native_cell_ids.copy_(targets)
+        invalidate_route_state(self.placedb)
+        return summary
 
     def prepare_terminal_request(self, model, pos, *, iteration, refresh_geometry=True):
         from dreamplace.flows.discrete.buffer_commit import prepare_terminal_request

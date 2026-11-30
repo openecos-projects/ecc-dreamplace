@@ -610,7 +610,7 @@ class PlaceDataCollection(object):
             )
 
             if params.with_sta:
-                from dreamplace.ops.placeio_ecc.timing_generation import timing_generation_lease
+                from dreamplace.ops.placeio_eccdb.timing_generation import timing_generation_lease
 
                 self.timing_model_lease = timing_generation_lease(placedb)
                 self.sparse_timing_view = getattr(placedb, "sparse_timing_view", None)
@@ -686,7 +686,7 @@ class PlaceDataCollection(object):
                 self.start_points = torch.from_numpy(
                     placedb.start_points).to(device)
                 self.end_points = torch.from_numpy(placedb.end_points).to(device)
-                from dreamplace.ops.placeio_ecc.timing_schema import QUALIFICATION_FIELDS
+                from dreamplace.ops.placeio_eccdb.timing_schema import QUALIFICATION_FIELDS
                 for name in QUALIFICATION_FIELDS:
                     values = getattr(placedb, name, None)
                     if values is not None:

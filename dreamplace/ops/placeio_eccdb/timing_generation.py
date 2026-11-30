@@ -2,12 +2,12 @@
 
 from dataclasses import dataclass
 
-from .place_io import ECCPlaceIOBackend
+from .place_io import EccdbPlaceIOBackend
 
 
 @dataclass(frozen=True)
 class TimingGenerationLease:
-    backend: ECCPlaceIOBackend
+    backend: EccdbPlaceIOBackend
     pydb_id: int
     generation: int
 
@@ -25,7 +25,7 @@ class TimingGenerationLease:
 
 def timing_generation_lease(placedb):
     backend = getattr(placedb, "rawdb", None)
-    if not isinstance(backend, ECCPlaceIOBackend):
+    if not isinstance(backend, EccdbPlaceIOBackend):
         return None
     # Keep identity without retaining an entire superseded geometry snapshot.
     # The generation check also rejects identity reuse after its release.

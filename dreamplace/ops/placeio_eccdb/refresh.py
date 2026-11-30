@@ -1,4 +1,4 @@
-from dreamplace.ops.placeio_ecc.timing_generation import TimingGenerationLease
+from dreamplace.ops.placeio_eccdb.timing_generation import TimingGenerationLease
 
 
 def refresh(backend, refresh_mode, rebuild_mode):
@@ -8,6 +8,7 @@ def refresh(backend, refresh_mode, rebuild_mode):
         table = backend.read_tables(refresh_mode)
     except Exception:
         backend.timing_enabled = False
+        backend.pydb = None
         backend.sparse_timing_view = None
         raise
     backend.refresh_generation += 1

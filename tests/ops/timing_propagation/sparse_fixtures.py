@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from dreamplace.ops.placeio_ecc.sparse_timing_schema import SparseTimingView
+from dreamplace.ops.placeio_eccdb.sparse_timing_schema import SparseTimingView
 from dreamplace.ops.timing_propagation.sparse_timing import SparseTimingSchedule
 
 

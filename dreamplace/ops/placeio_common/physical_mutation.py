@@ -9,7 +9,7 @@ def write_native_def(placedb, filename):
     if backend == "openroad":
         return placedb.openroad_bridge.write_def(str(filename))
     if backend in ("ecc", "eccdb"):
-        from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+        from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
 
         return PlaceIOFunction.write_def(placedb.rawdb, str(filename))
     raise RuntimeError(f"Native DEF export is unsupported for backend {backend!r}")
@@ -187,10 +187,10 @@ class ECCBufferMutationBackend:
                 "refresh_required": False,
             }
 
-        import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
+        import dreamplace.ops.placeio_eccdb.place_io as placeio_eccdb
 
         summary = dict(
-            placeio_ecc.PlaceIOFunction.apply_buffer_actions(
+            placeio_eccdb.PlaceIOFunction.apply_buffer_actions(
                 self.placedb.rawdb,
                 request.actions,
                 request.action_digest,
@@ -219,8 +219,8 @@ class ECCBufferMutationBackend:
             if request.committed_def_path:
                 write_native_def(self.placedb, request.committed_def_path)
             if getattr(request, "committed_verilog_path", None):
-                self.placedb.rawdb.module.verilog_save(request.committed_verilog_path)
-            self.placedb.backend_caps = placeio_ecc.PlaceIOFunction.backend_caps(
+                self.placedb.rawdb.verilog_save(request.committed_verilog_path)
+            self.placedb.backend_caps = placeio_eccdb.PlaceIOFunction.backend_caps(
                 self.placedb.rawdb
             )
             summary["backend_capabilities"] = dict(self.placedb.backend_caps)

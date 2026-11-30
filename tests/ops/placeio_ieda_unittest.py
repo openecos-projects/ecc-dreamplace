@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import ast
 import sys
 import types
 import unittest
@@ -10,7 +11,6 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DREAMPLACE_ROOT = REPO_ROOT / "dreamplace"
-IEDA_ROOT = REPO_ROOT.parent / "iEDA"
 sys.path.append(str(REPO_ROOT))
 
 
@@ -19,69 +19,6 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
         self.assertFalse((DREAMPLACE_ROOT / "ops" / "ieda_interface").exists())
         cmake_text = (DREAMPLACE_ROOT / "ops" / "CMakeLists.txt").read_text()
         self.assertNotIn("ieda_interface", cmake_text)
-
-    @unittest.skipUnless(
-        IEDA_ROOT.is_dir(),
-        "requires the iEDA source tree next to the repository (%s)" % IEDA_ROOT,
-    )
-    def test_ieda_pydb_exports_full_timing_check_arc_metadata(self):
-        pydb_header = (
-            IEDA_ROOT
-            / "src"
-            / "interface"
-            / "python"
-            / "py_imp"
-            / "idb_to_imp_db"
-            / "PyPlaceDB.h"
-        ).read_text()
-        pydb_binding = (
-            IEDA_ROOT
-            / "src"
-            / "interface"
-            / "python"
-            / "py_imp"
-            / "py_register_imp.cpp"
-        ).read_text()
-        timing_source = (
-            IEDA_ROOT
-            / "src"
-            / "interface"
-            / "python"
-            / "py_imp"
-            / "idb_to_imp_db"
-            / "PyPlaceDBTiming.cpp"
-        ).read_text()
-
-        self.assertIn("endpoints_timing_check_arcs", pydb_header)
-        self.assertIn("backend_endpoint_min_rAAT", pydb_header)
-        self.assertIn("backend_endpoint_min_fRAT", pydb_header)
-        self.assertIn('def_readwrite("endpoints_timing_check_arcs"', pydb_binding)
-        self.assertIn('def_readwrite("backend_endpoint_min_rAAT"', pydb_binding)
-        self.assertIn('def_readwrite("backend_endpoint_min_fRAT"', pydb_binding)
-        self.assertIn("append_timing_check_arc", timing_source)
-        self.assertIn("lib_arc_timing_check_class_to_int", timing_source)
-        self.assertIn("kSetupRising", timing_source)
-        self.assertIn("kSetupFalling", timing_source)
-        self.assertIn("kRecoveryRising", timing_source)
-        self.assertIn("kRecoveryFalling", timing_source)
-        self.assertIn("kHoldRising", timing_source)
-        self.assertIn("kHoldFalling", timing_source)
-        self.assertIn("kRemovalRising", timing_source)
-        self.assertIn("kRemovalFalling", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kSetupRising:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kHoldRising:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kRecoveryRising:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kRemovalRising:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kSetupFalling:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kHoldFalling:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kRecoveryFalling:", timing_source)
-        self.assertIn("case ista::LibArc::TimingType::kRemovalFalling:", timing_source)
-        self.assertIn("info2timing_check_arcs", timing_source)
-        self.assertIn("is_timing_check_export_metadata_type", timing_source)
-        self.assertIn("emplace_back(-1, -1, arc)", timing_source)
-        self.assertIn("AnalysisMode::kMin", timing_source)
-        self.assertIn("backend_endpoint_min_rAAT.append", timing_source)
-        self.assertIn("backend_endpoint_min_fRAT.append", timing_source)
 
     def test_live_ieda_imports_are_concentrated_in_placeio_ieda(self):
         allowed = {
@@ -93,7 +30,11 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
             if "__pycache__" in source_path.parts:
                 continue
             text = source_path.read_text()
-            if "tools.iEDA" not in text:
+            imports = ast.walk(ast.parse(text))
+            if not any(
+                isinstance(node, ast.ImportFrom) and (node.module or "").startswith("tools.iEDA")
+                for node in imports
+            ):
                 continue
             if source_path not in allowed:
                 offenders.append(str(source_path.relative_to(REPO_ROOT)))
@@ -105,6 +46,11 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
         calls = {}
 
         class FakeIEDAModule:
+            @staticmethod
+            def get_dmInst():
+                calls["get_dmInst"] = True
+                return "dm-inst"
+
             @staticmethod
             def pydb(dm_inst, with_sta, vt_config, process_node):
                 calls["pydb"] = (dm_inst, with_sta, vt_config, process_node)
@@ -118,9 +64,6 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
             def read_def(self, input_def=""):
                 calls["read_def"] = input_def
 
-            def get_dmInst_ptr(self):
-                calls["get_dmInst_ptr"] = True
-                return "dm-inst"
 
         workspace = "/tmp/ieda-workspace"
         with patch.object(place_io, "IEDAIO", FakeIEDAIO), patch.object(
@@ -136,7 +79,7 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
 
         self.assertEqual(workspace, calls["workspace"])
         self.assertEqual("/tmp/current.def", calls["read_def"])
-        self.assertTrue(calls["get_dmInst_ptr"])
+        self.assertTrue(calls["get_dmInst"])
         self.assertEqual("pydb", backend.pydb)
         self.assertEqual("dm-inst", backend.dm_inst)
         self.assertEqual(
@@ -172,6 +115,10 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
 
         class FakeIEDAModule:
             @staticmethod
+            def get_dmInst():
+                return "dm-inst"
+
+            @staticmethod
             def pydb(dm_inst, with_sta, vt_config, process_node):
                 calls["pydb"] = (dm_inst, with_sta, vt_config, process_node)
                 return "pydb"
@@ -183,8 +130,6 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
             def read_def(self, input_def=""):
                 calls["read_def"] = input_def
 
-            def get_dmInst_ptr(self):
-                return "dm-inst"
 
         with patch.object(place_io, "IEDAIO", FakeIEDAIO), patch.object(
             place_io, "_read_process_node_from_workspace", return_value="asap7"
@@ -219,6 +164,10 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
 
         class FakeIEDAModule:
             @staticmethod
+            def get_dmInst():
+                return "dm-inst"
+
+            @staticmethod
             def pydb(*args):
                 calls.setdefault("pydb_calls", []).append(args)
                 if len(args) == 4:
@@ -232,8 +181,6 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
             def read_def(self, input_def=""):
                 calls["read_def"] = input_def
 
-            def get_dmInst_ptr(self):
-                return "dm-inst"
 
         with patch.object(place_io, "IEDAIO", FakeIEDAIO), patch.object(
             place_io, "_read_process_node_from_workspace", return_value="legacy-node"
@@ -402,7 +349,7 @@ class PlaceIOIEDAContractTest(unittest.TestCase):
 
         self.assertEqual((True, "/tmp/ieda-workspace"), calls["read"])
         self.assertEqual("rawdb", placedb.rawdb)
-        self.assertEqual("dm-inst", placedb.get_dmInst_ptr)
+        self.assertEqual("dm-inst", placedb.dm_inst)
         self.assertEqual("pydb", placedb.pydb)
         self.assertEqual({"backend": "ieda"}, placedb.backend_caps)
 

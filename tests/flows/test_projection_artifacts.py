@@ -249,3 +249,68 @@ def test_projection_frame_maps_candidate_state_to_global_nodes_and_changed_pins(
     invalid_result.inst_ids = torch.tensor([0, 9], dtype=torch.long)
     with pytest.raises(ValueError, match="invalid instance id"):
         placer._build_projection_frame(params, invalid_result)
+
+
+@pytest.mark.parametrize("single_side_flag", [0, 1])
+@pytest.mark.parametrize("use_frame", [True, False])
+def test_projected_geometry_and_pin_refresh_round_trip_with_active_cell_padding(
+    tmp_path, single_side_flag, use_frame
+):
+    import numpy as np
+    from dreamplace.cell_padding import (
+        left_cell_padding_offset,
+        recover_active_cell_padding,
+        total_cell_padding_width,
+    )
+
+    engine = projection_artifact_fixture()
+    params = SimpleNamespace(
+        result_dir=str(tmp_path),
+        design_name=lambda: "unit",
+        placement_sizing_mode="size_only",
+        cell_padding_x=0.5,
+        single_side_cell_padding_flag=single_side_flag,
+        real_size_transition_backend="reference",
+        real_size_transition_artifact_policy="full",
+    )
+    total_pad = total_cell_padding_width(params)
+    left_pad = left_cell_padding_offset(params)
+    data = engine.data_collections
+    data.node_size_x = data.node_size_x + total_pad
+    data.original_node_size_x = data.node_size_x.clone()
+    data.original_node_size_y = data.node_size_y.clone()
+    data.pin_offset_x = data.pin_offset_x + left_pad
+    data.original_pin_offset_x = data.pin_offset_x.clone()
+    data.original_pin_offset_y = data.pin_offset_y.clone()
+    engine.pos[0].data[:2] = torch.tensor([0.0 - left_pad, 5.0 - left_pad])
+    placedb = SimpleNamespace(
+        num_movable_nodes=2,
+        node_size_x=data.node_size_x.numpy().copy(),
+        node_size_y=data.node_size_y.numpy().copy(),
+        pin_offset_x=data.pin_offset_x.numpy().copy(),
+        pin_offset_y=data.pin_offset_y.numpy().copy(),
+        pin2node_map=np.array([0, 0, 1, 1], dtype=np.int32),
+        cell_padding_x=0.5,
+    )
+
+    engine._write_projection_artifacts(params)
+    if not use_frame:
+        engine.last_projection_frame = None
+    engine._apply_projected_runtime_refresh(params, placedb)
+
+    torch.testing.assert_close(
+        data.node_size_x, torch.tensor([2.0 + total_pad, 3.0 + total_pad])
+    )
+    torch.testing.assert_close(
+        data.pin_offset_x,
+        torch.tensor([0.4 + left_pad, 0.5 + left_pad, 0.7 + left_pad, 0.8 + left_pad]),
+    )
+
+    recover_active_cell_padding(params, placedb, data, engine.pos[0].data)
+    torch.testing.assert_close(data.node_size_x, torch.tensor([2.0, 3.0]))
+    torch.testing.assert_close(data.original_node_size_x, torch.tensor([2.0, 3.0]))
+    torch.testing.assert_close(data.pin_offset_x, torch.tensor([0.4, 0.5, 0.7, 0.8]))
+    torch.testing.assert_close(
+        data.original_pin_offset_x, torch.tensor([0.4, 0.5, 0.7, 0.8])
+    )
+    torch.testing.assert_close(engine.pos[0].data[:2], torch.tensor([0.0, 5.0]))

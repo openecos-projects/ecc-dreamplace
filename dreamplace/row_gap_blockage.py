@@ -79,6 +79,7 @@ class RowGapBlockages:
         size_x = data_collections.node_size_x
         boxes = torch.as_tensor(np.asarray(boxes), dtype=size_x.dtype, device=size_x.device)
         self.count = int(boxes.shape[0])
+        self.num_movable_nodes = int(placedb.num_movable_nodes)
         self.index = placedb.num_movable_nodes + placedb.num_terminals
         self.num_nodes = placedb.num_nodes  # entries per axis in a position tensor
         self.num_terminals = placedb.num_terminals + self.count
@@ -96,6 +97,12 @@ class RowGapBlockages:
 
     def insert(self, values, extra):
         return torch.cat((values[: self.index], extra.to(values), values[self.index :]))
+
+    def sync_movable_sizes(self, data_collections):
+        if self.num_movable_nodes > 0:
+            self.node_size_x[: self.num_movable_nodes].copy_(
+                data_collections.node_size_x[: self.num_movable_nodes]
+            )
 
     def extend(self, pos):
         x, y, i = pos[: self.num_nodes], pos[self.num_nodes :], self.index

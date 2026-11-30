@@ -252,6 +252,61 @@ def find_movable_clock_tree_nodes(
     return sorted(locked_nodes)
 
 
+def find_movable_clock_sink_nodes(
+    clock_net_ids: Optional[Iterable[int]],
+    flat_node2pin_map: torch.Tensor,
+    flat_node2pin_start_map: torch.Tensor,
+    pin2net_map: torch.Tensor,
+    *,
+    num_movable_nodes: int,
+    excluded_node_ids: Optional[Iterable[int]] = None,
+) -> list[int]:
+    """Identify movable sequential clock-sink cells (registers/latches).
+
+    Returns movable cells that connect to at least one clock net and are not in
+    ``excluded_node_ids`` (such as locked CTS clock-tree buffers/ICGs).
+    """
+    if not clock_net_ids or num_movable_nodes <= 0:
+        return []
+
+    p2net_cpu = torch.as_tensor(pin2net_map, dtype=torch.long).detach().cpu().reshape(-1)
+    node_pins_cpu = torch.as_tensor(flat_node2pin_map, dtype=torch.long).detach().cpu().reshape(-1)
+    node_starts_cpu = (
+        torch.as_tensor(flat_node2pin_start_map, dtype=torch.long).detach().cpu().reshape(-1)
+    )
+    n_mov = min(int(num_movable_nodes), max(0, int(node_starts_cpu.numel()) - 1))
+    if n_mov == 0 or p2net_cpu.numel() == 0:
+        return []
+
+    num_nets = int(p2net_cpu.max().item()) + 1
+    if num_nets <= 0:
+        return []
+    seen_nets = sorted({int(nid) for nid in clock_net_ids if 0 <= int(nid) < num_nets})
+    if not seen_nets:
+        return []
+
+    total_mov_pins = int(node_starts_cpu[n_mov].item())
+    if total_mov_pins <= 0 or total_mov_pins > int(node_pins_cpu.numel()):
+        return []
+
+    clk_mask = torch.zeros(num_nets, dtype=torch.bool)
+    clk_mask[torch.tensor(seen_nets, dtype=torch.long)] = True
+    mov_pins = node_pins_cpu[:total_mov_pins]
+    valid = (mov_pins >= 0) & (mov_pins < p2net_cpu.numel())
+    if not bool(valid.any().item()):
+        return []
+
+    degrees = node_starts_cpu[1 : n_mov + 1] - node_starts_cpu[:n_mov]
+    owners = torch.repeat_interleave(torch.arange(n_mov, dtype=torch.long), degrees)[valid]
+    nets = p2net_cpu[mov_pins[valid]]
+    in_range = (nets >= 0) & (nets < num_nets)
+    clk_owners = owners[in_range][clk_mask[nets[in_range]]].unique().tolist()
+    if not excluded_node_ids:
+        return [int(nid) for nid in clk_owners]
+    excluded = {int(nid) for nid in excluded_node_ids}
+    return [int(nid) for nid in clk_owners if int(nid) not in excluded]
+
+
 def compute_detailed_place_node_max_disp(
     net_weights: Optional[torch.Tensor],
     flat_node2pin_map: torch.Tensor,
@@ -260,19 +315,23 @@ def compute_detailed_place_node_max_disp(
     *,
     num_movable_nodes: int,
     row_height: float,
-    critical_max_disp_rows: float = 6.0,
+    critical_max_disp_rows: float = -1.0,
+    sequential_node_ids: Optional[Iterable[int]] = None,
+    sequential_max_disp_rows: float = -1.0,
     locked_node_ids: Optional[Iterable[int]] = None,
     dtype: torch.dtype = torch.float32,
     device: Optional[torch.device] = None,
 ) -> Tuple[Optional[torch.Tensor], int]:
-    """Build per-node Manhattan displacement limits for timing-critical and locked cells.
+    """Build per-node Manhattan displacement limits by timing/clock role.
 
     Returns ``(node_max_disp, num_limited_nodes)`` where entries ``< 0`` mean
-    unlimited movement for non-critical cells, ``> 0`` cap displacement for
-    cells incident to any weighted (critical / near-critical) net, and ``0``
-    locks cells (such as synthesized CTS clock-tree buffers) in place.
+    unlimited movement (allowing combinational cells and newly inserted buffers
+    to contract wirelength freely), ``> 0`` cap displacement (for sequential
+    registers and optionally critical cells when ``critical_max_disp_rows >= 0``),
+    and ``0`` locks CTS clock-tree buffers in place.
     """
     max_rows = float(critical_max_disp_rows)
+    seq_rows = float(sequential_max_disp_rows)
     if num_movable_nodes <= 0:
         return None, 0
 
@@ -286,10 +345,16 @@ def compute_detailed_place_node_max_disp(
         if locked_node_ids is not None
         else []
     )
+    seq_idx = (
+        [int(nid) for nid in sequential_node_ids if 0 <= int(nid) < n_mov]
+        if sequential_node_ids is not None and seq_rows >= 0.0
+        else []
+    )
     has_weights = net_weights is not None and net_weights.numel() > 0 and max_rows >= 0.0
-    if not has_weights and not locked_idx:
+    if not has_weights and not seq_idx and not locked_idx:
         return None, 0
 
+    row_h = max(0.0, float(row_height))
     node_max_disp = torch.full((n_mov,), -1.0, dtype=torch.float64)
     total_entries = int(starts_cpu[n_mov].item())
     if has_weights and total_entries > 0:
@@ -308,8 +373,17 @@ def compute_detailed_place_node_max_disp(
                 crit_edge = nw_cpu[nets[valid_net]] > (1.0 + 1.0e-6)
                 if bool(crit_edge.any().item()):
                     crit_nodes = node_ids[valid_pin][valid_net][crit_edge].unique()
-                    limit_val = max(0.0, max_rows) * max(0.0, float(row_height))
-                    node_max_disp[crit_nodes] = limit_val
+                    node_max_disp[crit_nodes] = max(0.0, max_rows) * row_h
+
+    if seq_idx:
+        seq_tensor = torch.tensor(seq_idx, dtype=torch.long)
+        seq_limit = max(0.0, seq_rows) * row_h
+        existing = node_max_disp[seq_tensor]
+        node_max_disp[seq_tensor] = torch.where(
+            existing >= 0.0,
+            torch.clamp(existing, max=seq_limit),
+            torch.full_like(existing, seq_limit),
+        )
 
     if locked_idx:
         node_max_disp[torch.tensor(locked_idx, dtype=torch.long)] = 0.0
@@ -396,7 +470,10 @@ def evaluate_detailed_place_net_weights(
     clk_ids = None
     zero_clk = bool(getattr(params, "zero_clock_net_weight_flag", 0))
     lock_clk = bool(getattr(params, "detailed_place_lock_clock_tree_flag", 1))
-    if zero_clk or lock_clk:
+    seq_max_disp_rows = float(
+        getattr(params, "detailed_place_sequential_max_disp_rows", 14.0)
+    )
+    if zero_clk or lock_clk or seq_max_disp_rows >= 0.0:
         try:
             from dreamplace.ops.buffer_insertion.net_eligibility import clock_net_ids
 
@@ -409,7 +486,7 @@ def evaluate_detailed_place_net_weights(
         flat_net2pin_map=data_collections.flat_net2pin_map,
         flat_net2pin_start_map=data_collections.flat_net2pin_start_map,
         wns=wns_val,
-        max_weight=float(getattr(params, "detailed_place_net_weight_max", 10.0)),
+        max_weight=float(getattr(params, "detailed_place_net_weight_max", 4.0)),
         exponent=float(getattr(params, "detailed_place_net_weight_exponent", 2.0)),
         slack_margin_ratio=float(
             getattr(params, "detailed_place_net_weight_slack_margin_ratio", 0.05)
@@ -441,8 +518,20 @@ def evaluate_detailed_place_net_weights(
         if lock_clk
         else []
     )
+    sequential_clock_nodes = (
+        find_movable_clock_sink_nodes(
+            clock_net_ids=clk_ids,
+            flat_node2pin_map=data_collections.flat_node2pin_map,
+            flat_node2pin_start_map=data_collections.flat_node2pin_start_map,
+            pin2net_map=data_collections.pin2net_map,
+            num_movable_nodes=int(placedb.num_movable_nodes),
+            excluded_node_ids=locked_clock_nodes,
+        )
+        if seq_max_disp_rows >= 0.0
+        else []
+    )
     crit_max_disp_rows = float(
-        getattr(params, "detailed_place_critical_max_disp_rows", 6.0)
+        getattr(params, "detailed_place_critical_max_disp_rows", -1.0)
     )
     node_max_disp, num_disp_limited = compute_detailed_place_node_max_disp(
         net_weights=weights,
@@ -452,6 +541,8 @@ def evaluate_detailed_place_net_weights(
         num_movable_nodes=int(placedb.num_movable_nodes),
         row_height=float(placedb.row_height),
         critical_max_disp_rows=crit_max_disp_rows,
+        sequential_node_ids=sequential_clock_nodes,
+        sequential_max_disp_rows=seq_max_disp_rows,
         locked_node_ids=locked_clock_nodes,
         dtype=pos.dtype,
         device=pos.device,
@@ -460,12 +551,14 @@ def evaluate_detailed_place_net_weights(
     summary["tns"] = tns_val
     summary["num_disp_limited_nodes"] = num_disp_limited
     summary["num_clock_locked_nodes"] = len(locked_clock_nodes)
+    summary["num_sequential_limited_nodes"] = len(sequential_clock_nodes)
     summary["critical_max_disp_rows"] = crit_max_disp_rows
+    summary["sequential_max_disp_rows"] = seq_max_disp_rows
     summary["elapsed_ms"] = round(elapsed_ms, 2)
     logging.info(
         "DetailedPlace timing weights (%s): status=%s wns=%.4f tns=%.2f "
         "neg_nets=%d weighted_nets=%d/%d max_w=%.3f mean_w=%.3f "
-        "disp_limited=%d/%d (clock_locked=%d, max_rows=%.2f) (%.1f ms)",
+        "disp_limited=%d/%d (clock_locked=%d, seq_limited=%d@%.1fr, crit_rows=%.1f) (%.1f ms)",
         stage_label,
         summary["status"],
         wns_val,
@@ -478,6 +571,8 @@ def evaluate_detailed_place_net_weights(
         num_disp_limited,
         int(placedb.num_movable_nodes),
         len(locked_clock_nodes),
+        len(sequential_clock_nodes),
+        seq_max_disp_rows,
         crit_max_disp_rows,
         elapsed_ms,
     )

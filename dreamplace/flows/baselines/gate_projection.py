@@ -307,9 +307,11 @@ def build_projection_frame(context, params, projection_result):
             device=projected_node_size_y.device,
             dtype=projected_node_size_y.dtype,
         )
-        padding_x = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
-        if padding_x > 0.0:
-            width = width + 2.0 * padding_x
+        from dreamplace.cell_padding import total_cell_padding_width
+
+        total_pad = total_cell_padding_width(params)
+        if total_pad > 0.0:
+            width = width + total_pad
         projected_node_size_x[legal_inst_ids.to(projected_node_size_x.device)] = width
         projected_node_size_y[legal_inst_ids.to(projected_node_size_y.device)] = height
         projected_node_area[legal_inst_ids.to(projected_node_area.device)] = width.to(
@@ -334,6 +336,11 @@ def build_projection_frame(context, params, projection_result):
     projected_pin_offset_x = pin_offset_result["projected_pin_offset_x"][
         has_projected_pin
     ].detach()
+    from dreamplace.cell_padding import left_cell_padding_offset
+
+    left_pad = left_cell_padding_offset(params)
+    if left_pad > 0.0 and projected_pin_offset_x.numel() > 0:
+        projected_pin_offset_x = projected_pin_offset_x + left_pad
     projected_pin_offset_y = pin_offset_result["projected_pin_offset_y"][
         has_projected_pin
     ].detach()
@@ -1178,10 +1185,15 @@ def apply_projected_runtime_refresh(engine, params, placedb):
                 ]
                 placedb.inst_size_init[changed_cpu] = init_values.detach().cpu().numpy()
     elif flat_libcell_width is not None and flat_libcell_height is not None:
+        from dreamplace.cell_padding import total_cell_padding_width
+
         projected_width = flat_libcell_width[projected_cell_ids].to(
             engine.data_collections.node_size_x.device,
             dtype=engine.data_collections.node_size_x.dtype,
         )
+        total_pad = total_cell_padding_width(params)
+        if total_pad > 0.0:
+            projected_width = projected_width + total_pad
         projected_height = flat_libcell_height[projected_cell_ids].to(
             engine.data_collections.node_size_y.device,
             dtype=engine.data_collections.node_size_y.dtype,
@@ -1633,10 +1645,15 @@ def apply_projected_pin_offset_consistency(
         )
 
     pin_ids = pin_offset_result["pin_ids"][has_projected].long()
+    from dreamplace.cell_padding import left_cell_padding_offset
+
     projected_x = pin_offset_result["projected_pin_offset_x"][has_projected].to(
         context.data_collections.pin_offset_x.device,
         dtype=context.data_collections.pin_offset_x.dtype,
     )
+    left_pad = left_cell_padding_offset(params)
+    if left_pad > 0.0 and projected_x.numel() > 0:
+        projected_x = projected_x + left_pad
     projected_y = pin_offset_result["projected_pin_offset_y"][has_projected].to(
         context.data_collections.pin_offset_y.device,
         dtype=context.data_collections.pin_offset_y.dtype,

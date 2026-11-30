@@ -601,13 +601,63 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                     anchor_boost,
                 )
 
+    def _legalize_with_padding_fallback(self, params, placedb):
+        from dreamplace.cell_padding import set_active_cell_padding
+
+        check_op = getattr(self.op_collections, "legality_check_op", None)
+        can_degrade = self._egr_padding_state is None
+        site_w = max(float(getattr(placedb, "site_width", 1.0) or 1.0), 1e-12)
+        while True:
+            cur_pad = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
+            try:
+                candidate = self.op_collections.legalize_op(self.pos[0])
+                is_legal = (
+                    bool(check_op(candidate))
+                    if (can_degrade and cur_pad > 0.0 and check_op is not None)
+                    else True
+                )
+            except RuntimeError:
+                if not can_degrade or cur_pad <= 0.0:
+                    raise
+                candidate = None
+                is_legal = False
+
+            if is_legal and candidate is not None:
+                return candidate
+            if not can_degrade or cur_pad <= 0.0:
+                return candidate
+
+            next_pad = (
+                placedb.crop_to_site(max(0.0, cur_pad - site_w), "x", mode="down")
+                if cur_pad > site_w + 1e-9
+                else 0.0
+            )
+            if next_pad >= cur_pad - 1e-12:
+                next_pad = 0.0
+            logging.warning(
+                "Padded legalization failed at cell_padding_x=%.6g; "
+                "degrading cell_padding_x to %.6g and retrying",
+                cur_pad,
+                next_pad,
+            )
+            set_active_cell_padding(
+                params, placedb, self.data_collections, self.pos[0], next_pad
+            )
+            if len(placedb.regions) > 0:
+                (
+                    self.op_collections.legalize_op,
+                    self.op_collections.individual_legalize_op,
+                ) = self.build_multi_fence_region_legalization(
+                    params, placedb, self.data_collections, self.device
+                )
+
     def _run_standard_legalization(self, params, placedb, iteration, all_metrics):
         self._prepare_d_metric_legalize_weights(params, placedb)
         controller = self._routability_controller
         if controller is not None:
             controller.before_legalization(model=self._routability_model, position=self.pos[0])
         tt = time.time()
-        self.pos[0].data.copy_(self.op_collections.legalize_op(self.pos[0]))
+        self.pos[0].data.copy_(self._legalize_with_padding_fallback(params, placedb))
         logging.info("legalization takes %.3f seconds" % (time.time() - tt))
         cur_metric = EvalMetrics.EvalMetrics(iteration)
         all_metrics.append(cur_metric)
@@ -7392,9 +7442,28 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 iteration += 1
 
         if params.legalize_flag:
-            iteration = self._run_standard_legalization(
-                params, placedb, iteration, all_metrics
+            skip_when_legal = (
+                not params.global_place_flag
+                and bool(int(getattr(params, "skip_legalize_if_legal_flag", 0) or 0))
+                and self.op_collections.legality_check_op is not None
+                and bool(self.op_collections.legality_check_op(self.pos[0]))
             )
+            if skip_when_legal:
+                logging.info(
+                    "Input placement is already legal under active cell widths; "
+                    "skipping redundant legalization"
+                )
+                cur_metric = EvalMetrics.EvalMetrics(iteration)
+                all_metrics.append(cur_metric)
+                cur_metric.evaluate(
+                    placedb, {"hpwl": self.op_collections.hpwl_op}, self.pos[0]
+                )
+                logging.info(cur_metric)
+                iteration += 1
+            else:
+                iteration = self._run_standard_legalization(
+                    params, placedb, iteration, all_metrics
+                )
             cur_metric = all_metrics[-1]
             self._augment_metric_observability(cur_metric)
 
@@ -7517,31 +7586,20 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             [metric for metric in self._flatten_metrics(all_metrics)[legalization_stage_start:] if metric is not None]
         )
 
+        from dreamplace.cell_padding import (
+            left_cell_padding_offset,
+            recover_active_cell_padding,
+        )
+
+        keep_padding_in_dp = bool(
+            params.detailed_place_flag
+            and int(getattr(params, "detailed_place_with_padding_flag", 0) or 0)
+        )
         # after_legalization recover node sizes, pins shifts, and positions of cells
-        if params.cell_padding_x >= 0:
-            with torch.no_grad():
-                # node sizes
-                self.data_collections.node_size_x[:placedb.num_movable_nodes] -= (
-                    2 * params.cell_padding_x
-                )
-                # self.data_collections.node_size_y[:placedb.num_movable_nodes] -= (
-                #     2 * params.cell_padding_y
-                # )
-                movable_cell_tensor = np.arange(
-                    0, placedb.num_movable_nodes, dtype=placedb.pin2node_map.dtype)
-                # shift macro pins
-                movable_cell_pins = np.isin(
-                    placedb.pin2node_map, movable_cell_tensor)
-
-                # pin offsets
-                self.data_collections.pin_offset_x[movable_cell_pins] -= params.cell_padding_x
-                # self.data_collections.pin_offset_y -= params.cell_padding_y
-
-                self.pos[0][:placedb.num_movable_nodes] += params.cell_padding_x
-                params.cell_padding_x = 0
-                # self.pos[0][
-                #     placedb.num_nodes: placedb.num_nodes + placedb.num_movable_nodes
-                # ] += params.cell_padding_y
+        if not keep_padding_in_dp:
+            recover_active_cell_padding(
+                params, placedb, self.data_collections, self.pos[0]
+            )
 
         # # rescale everything
         # cur_scale_factor = self.data_collections.fp_info.scale_factor
@@ -7583,26 +7641,36 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             self.dump(params, placedb, self.pos[0].cpu(
             ), "%s.dp.pklz" % (params.design_name()))
         if os.environ.get("STAR_DUMP_STAGE_DEFS") == "1":
-            self._post_lg_pos_tensor = self.pos[0].detach().clone()
+            post_lg_pos = self.pos[0].detach().clone()
+            left_pad = left_cell_padding_offset(params) if keep_padding_in_dp else 0.0
+            if left_pad > 0.0 and placedb.num_movable_nodes > 0:
+                post_lg_pos[: placedb.num_movable_nodes] += left_pad
+            self._post_lg_pos_tensor = post_lg_pos
 
         # detailed placement
         if params.detailed_place_flag:
             tt = time.time()
-            from dreamplace.flows.post_gp.detailed_place_timing import (
-                build_detailed_place_guidance_fn,
-            )
-
-            dp_net_weights_fn = build_detailed_place_guidance_fn(
-                placer=self,
-                params=params,
-                placedb=placedb,
-                model=locals().get("model"),
-            )
-            self.pos[0].data.copy_(
-                self.op_collections.detailed_place_op(
-                    self.pos[0], net_weights_fn=dp_net_weights_fn
+            try:
+                from dreamplace.flows.post_gp.detailed_place_timing import (
+                    build_detailed_place_guidance_fn,
                 )
-            )
+
+                dp_net_weights_fn = build_detailed_place_guidance_fn(
+                    placer=self,
+                    params=params,
+                    placedb=placedb,
+                    model=locals().get("model"),
+                )
+                self.pos[0].data.copy_(
+                    self.op_collections.detailed_place_op(
+                        self.pos[0], net_weights_fn=dp_net_weights_fn
+                    )
+                )
+            finally:
+                if keep_padding_in_dp:
+                    recover_active_cell_padding(
+                        params, placedb, self.data_collections, self.pos[0]
+                    )
             logging.info("detailed placement takes %.3f seconds" %
                          (time.time() - tt))
             cur_metric = EvalMetrics.EvalMetrics(iteration)

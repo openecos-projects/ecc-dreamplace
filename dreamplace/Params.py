@@ -449,6 +449,45 @@ class Params:
             raise ValueError("%s must be a positive integer" % name)
         setattr(self, name, int(numeric_value))
 
+    def normalize_cell_padding_params(self):
+        if hasattr(self, "cell_padding_sites"):
+            raw_sites = getattr(self, "cell_padding_sites")
+            if isinstance(raw_sites, bool):
+                raise ValueError("cell_padding_sites must be a non-negative integer")
+            try:
+                numeric_sites = float(raw_sites)
+            except (TypeError, ValueError):
+                raise ValueError("cell_padding_sites must be a non-negative integer")
+            if (
+                not math.isfinite(numeric_sites)
+                or not numeric_sites.is_integer()
+                or numeric_sites < 0
+            ):
+                raise ValueError("cell_padding_sites must be a non-negative integer")
+            self.cell_padding_sites = int(numeric_sites)
+
+        for flag_name in (
+            "single_side_cell_padding_flag",
+            "detailed_place_with_padding_flag",
+        ):
+            if not hasattr(self, flag_name):
+                continue
+            raw_flag = getattr(self, flag_name)
+            if isinstance(raw_flag, bool):
+                setattr(self, flag_name, int(raw_flag))
+            elif isinstance(raw_flag, str):
+                normalized = raw_flag.strip().lower()
+                if normalized in ("1", "true", "yes", "on"):
+                    setattr(self, flag_name, 1)
+                elif normalized in ("0", "false", "no", "off"):
+                    setattr(self, flag_name, 0)
+                else:
+                    raise ValueError("%s must be 0 or 1" % flag_name)
+            elif isinstance(raw_flag, int) and raw_flag in (0, 1):
+                setattr(self, flag_name, int(raw_flag))
+            else:
+                raise ValueError("%s must be 0 or 1" % flag_name)
+
     def normalize_params(self):
         self.normalize_removed_l_shape_weight_schedule()
         self.normalize_iopin_density_weight()
@@ -464,6 +503,7 @@ class Params:
         self.normalize_inflation_filler_consumption_mode()
         self.normalize_gpugr_area_adjust_congestion_mode()
         self.normalize_l_shape_update_interval()
+        self.normalize_cell_padding_params()
 
     def fromJson(self, data):
         """

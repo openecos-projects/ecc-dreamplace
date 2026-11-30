@@ -105,8 +105,11 @@ def extract_movable_lpos(pos, params, placedb):
                    * 0.5).detach().cpu().numpy()
         node_y += ((geometry.node_size_y[:count] - geometry.original_node_size_y[:count])
                    * 0.5).detach().cpu().numpy()
-    if params.cell_padding_x >= 0:
-        node_x += params.cell_padding_x
+    from dreamplace.cell_padding import left_cell_padding_offset
+
+    left_pad = left_cell_padding_offset(params)
+    if left_pad > 0.0:
+        node_x += left_pad
 
     unscale_factor = 1.0 / params.scale_factor
     node_x = node_x * unscale_factor + params.shift_factor[0]

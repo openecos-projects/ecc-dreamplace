@@ -956,6 +956,10 @@ class MacroPlaceDB(object):
             "macro_pin_halo_x": getattr(params, "macro_pin_halo_x", 0.0),
             "macro_pin_halo_y": getattr(params, "macro_pin_halo_y", 0.0),
             "cell_padding_x": getattr(params, "cell_padding_x", 0.0),
+            "cell_padding_sites": getattr(params, "cell_padding_sites", 0),
+            "single_side_cell_padding_flag": getattr(
+                params, "single_side_cell_padding_flag", 0
+            ),
             "bndry_padding_x": getattr(params, "bndry_padding_x", 0.0),
             "bndry_padding_y": getattr(params, "bndry_padding_y", 0.0),
             "target_density": getattr(params, "target_density", 0.0),
@@ -977,6 +981,10 @@ class MacroPlaceDB(object):
         params.macro_pin_halo_x = baseline["macro_pin_halo_x"]
         params.macro_pin_halo_y = baseline["macro_pin_halo_y"]
         params.cell_padding_x = baseline["cell_padding_x"]
+        params.cell_padding_sites = baseline["cell_padding_sites"]
+        params.single_side_cell_padding_flag = baseline[
+            "single_side_cell_padding_flag"
+        ]
         params.bndry_padding_x = baseline["bndry_padding_x"]
         params.bndry_padding_y = baseline["bndry_padding_y"]
         params.target_density = baseline["target_density"]
@@ -5818,18 +5826,27 @@ row height = %g, site width = %g
             return self.row_height * op(v / self.row_height)
 
     def _apply_cell_padding(self, params):
+        from dreamplace.cell_padding import (
+            cell_padding_sides,
+            left_cell_padding_offset,
+        )
+
+        padding_sites = int(getattr(params, "cell_padding_sites", 0) or 0)
+        if padding_sites > 0:
+            params.cell_padding_x = float(padding_sites) * float(self.site_width)
         requested_padding = float(params.cell_padding_x)
         padding = requested_padding
         self.cell_padding_x = padding
         if padding <= 0:
             return
 
+        pad_sides = cell_padding_sides(params)
         movable_slice = slice(0, self.num_movable_nodes)
         movable_size_x = self.node_size_x[movable_slice]
         movable_size_y = self.node_size_y[movable_slice]
         movable_area = float(np.sum(movable_size_x * movable_size_y))
         padded_movable_area = float(
-            np.sum((movable_size_x + 2 * padding) * movable_size_y)
+            np.sum((movable_size_x + pad_sides * padding) * movable_size_y)
         )
         placeable_area = getattr(self, "total_space_area", None)
         if placeable_area is not None and np.isfinite(placeable_area):
@@ -5839,7 +5856,7 @@ row height = %g, site width = %g
                 if total_movable_height > 0:
                     max_padding = max(
                         (max_movable_area - movable_area)
-                        / (2 * total_movable_height),
+                        / (pad_sides * total_movable_height),
                         0.0,
                     )
                     padding = min(
@@ -5873,19 +5890,22 @@ row height = %g, site width = %g
             )
             return
 
-        self.node_size_x[movable_slice] += 2 * padding
-        self.node_x[movable_slice] -= padding
-        movable_cell_tensor = np.arange(
-            0, self.num_movable_nodes, dtype=self.pin2node_map.dtype
-        )
-        movable_cell_pins = np.isin(self.pin2node_map, movable_cell_tensor)
-        self.pin_offset_x[movable_cell_pins] += padding
+        self.node_size_x[movable_slice] += pad_sides * padding
+        left_pad = left_cell_padding_offset(params)
+        if left_pad > 0.0:
+            self.node_x[movable_slice] -= left_pad
+            movable_cell_tensor = np.arange(
+                0, self.num_movable_nodes, dtype=self.pin2node_map.dtype
+            )
+            movable_cell_pins = np.isin(self.pin2node_map, movable_cell_tensor)
+            self.pin_offset_x[movable_cell_pins] += left_pad
         logging.info(
-            "cell padding geometry: requested=%.6g effective=%.6g "
+            "cell padding geometry: requested=%.6g effective=%.6g sides=%g "
             "movable_area_before=%.6g movable_area_after=%.6g "
             "placeable_area=%.6g",
             requested_padding,
             padding,
+            pad_sides,
             movable_area,
             float(np.sum(
                 self.node_size_x[movable_slice] * self.node_size_y[movable_slice]

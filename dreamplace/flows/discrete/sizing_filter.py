@@ -5,6 +5,7 @@ import math
 from time import perf_counter
 import numpy as np
 import torch
+from dreamplace.cell_padding import total_cell_padding_width
 from dreamplace.flows.discrete.common import parse_enabled_flag
 from dreamplace.ops.discrete_gradient_topk.discrete_gradient_topk import sizes_to_logits
 from dreamplace.ops.discrete_gradient_topk.quad_gradient_topk import (
@@ -527,7 +528,8 @@ def _phase_policy(owner, model, geometry, capacity, num_pins, num_cells):
             if leakage is None
             else _contiguous_np(leakage, np.float64)
         ),
-        "padding_x": float(getattr(params, "cell_padding_x", 0.0) or 0.0),
+        # C++ incremental_sizing_engine adds ``2.0 * padding_x`` to cell width.
+        "padding_x": 0.5 * total_cell_padding_width(params),
         "num_movable_nodes": num_movable,
         "virtual_area": float(owner.virtual_area(model)),
         "capacity": float(capacity),

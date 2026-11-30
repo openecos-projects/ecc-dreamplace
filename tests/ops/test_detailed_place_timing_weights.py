@@ -6,6 +6,7 @@ import torch
 from dreamplace.flows.post_gp.detailed_place_timing import (
     compute_detailed_place_net_weights,
     compute_detailed_place_node_max_disp,
+    find_movable_clock_sink_nodes,
     find_movable_clock_tree_nodes,
 )
 from dreamplace.ops.global_swap import global_swap
@@ -416,6 +417,39 @@ class TestDetailedPlaceTimingWeights(unittest.TestCase):
         )
         self.assertEqual(num_limited, 4)
         self.assertEqual(max_disp.tolist(), [0.0, 0.0, 0.0, 60.0, -1.0])
+
+        # Role-based Post-CTS policy: CTS tree locked (0), registers bounded (140),
+        # while pure combinational critical gates remain unlimited (-1).
+        node_pins_with_comb = node_pins[:5] + [[15, 16], [12, 13, 14]]
+        flat_n2p_c, starts_c = [], [0]
+        for pins in node_pins_with_comb:
+            flat_n2p_c.extend(pins)
+            starts_c.append(len(flat_n2p_c))
+        pin2net_c = torch.cat([pin2net, torch.tensor([4, 6], dtype=torch.int32)])
+        seq_nodes = find_movable_clock_sink_nodes(
+            clock_net_ids=[0, 1, 2, 3],
+            flat_node2pin_map=torch.tensor(flat_n2p_c, dtype=torch.int32),
+            flat_node2pin_start_map=torch.tensor(starts_c, dtype=torch.int32),
+            pin2net_map=pin2net_c,
+            num_movable_nodes=6,
+            excluded_node_ids=locked,
+        )
+        self.assertEqual(seq_nodes, [3, 4])
+        role_disp, role_limited = compute_detailed_place_node_max_disp(
+            net_weights=net_weights,
+            flat_node2pin_map=torch.tensor(flat_n2p_c, dtype=torch.int32),
+            flat_node2pin_start_map=torch.tensor(starts_c, dtype=torch.int32),
+            pin2net_map=pin2net_c,
+            num_movable_nodes=6,
+            row_height=10.0,
+            critical_max_disp_rows=-1.0,
+            sequential_node_ids=seq_nodes,
+            sequential_max_disp_rows=14.0,
+            locked_node_ids=locked,
+            dtype=torch.float32,
+        )
+        self.assertEqual(role_limited, 5)
+        self.assertEqual(role_disp.tolist(), [0.0, 0.0, 0.0, 140.0, 140.0, -1.0])
 
 
 if __name__ == "__main__":

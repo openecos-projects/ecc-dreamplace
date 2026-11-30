@@ -5613,7 +5613,9 @@ class PlaceObj(nn.Module):
         height = float(torch.as_tensor(height_table)[cell_id].detach().cpu().item())
         if not math.isfinite(width) or not math.isfinite(height) or width <= 0.0 or height <= 0.0:
             raise ValueError("virtual buffer cell dimensions must be finite and positive")
-        return width + 2.0 * float(self.params.cell_padding_x), height
+        from dreamplace.cell_padding import total_cell_padding_width
+
+        return width + total_cell_padding_width(self.params), height
 
     def combined_density_overflow(self, pos):
         if self._candidate_density_view is not None:

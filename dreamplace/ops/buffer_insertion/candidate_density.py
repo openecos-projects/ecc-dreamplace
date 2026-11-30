@@ -53,7 +53,9 @@ class CandidateDensityView:
         )
         types = state.selected_drive_type().index_select(0, rows)
         cells = state.drive_type_cell_ids.index_select(0, types).to(data.flat_libcell_width.device)
-        self.width = data.flat_libcell_width[cells].detach() + 2 * model.params.cell_padding_x
+        from dreamplace.cell_padding import total_cell_padding_width
+
+        self.width = data.flat_libcell_width[cells].detach() + total_cell_padding_width(model.params)
         self.height = data.flat_libcell_height[cells].detach()
         self.count = int(rows.numel())
         self._density_ops = {}

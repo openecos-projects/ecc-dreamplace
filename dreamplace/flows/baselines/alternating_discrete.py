@@ -64,6 +64,8 @@ def _effective_parameters(params, config):
         "joint_alternating_buffer_commit_policy",
         "timing_opt_overflow_milestones",
         "cell_padding_x",
+        "cell_padding_sites",
+        "single_side_cell_padding_flag",
         "target_density",
     )
     values = {}

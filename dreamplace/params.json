@@ -475,13 +475,25 @@
         "description": "whether use internal detailed placement",
         "default": 1
     },
+    "detailed_place_iters": {
+        "description": "number of outer ABCDPlace detailed-placement passes",
+        "default": 1
+    },
+    "detailed_place_with_padding_flag": {
+        "description": "whether to keep active cell padding on movable cell widths during internal detailed placement and strip it afterward",
+        "default": 0
+    },
+    "skip_legalize_if_legal_flag": {
+        "description": "whether non-GP legalization/refinement skips greedy+abacus legalization when input placement is already legal under active cell widths",
+        "default": 0
+    },
     "detailed_place_timing_weight_flag": {
         "description": "whether to weight nets by post-legalization timing criticality during detailed placement",
         "default": 1
     },
     "detailed_place_net_weight_max": {
         "description": "maximum net weight assigned to worst-slack nets during timing-driven detailed placement",
-        "default": 10.0
+        "default": 4.0
     },
     "detailed_place_net_weight_exponent": {
         "description": "criticality exponent for timing-driven detailed placement net weights",
@@ -493,7 +505,11 @@
     },
     "detailed_place_critical_max_disp_rows": {
         "description": "maximum Manhattan displacement in row heights per DP pass for cells incident to timing-weighted nets; negative disables the displacement bound and 0 locks critical cells in place",
-        "default": 6.0
+        "default": -1.0
+    },
+    "detailed_place_sequential_max_disp_rows": {
+        "description": "maximum Manhattan displacement in row heights per DP pass for sequential clock-sink cells (registers/latches); negative disables the bound",
+        "default": 14.0
     },
     "detailed_place_lock_clock_tree_flag": {
         "description": "whether to lock movable clock-tree driver cells (e.g. CTS buffers/inverters/ICGs) at zero displacement during timing-driven detailed placement",
@@ -851,6 +867,14 @@
     },
     "cell_padding_x": {
         "description": "horizontal padding around macros for MFP macro overlap",
+        "default": 0
+    },
+    "cell_padding_sites": {
+        "description": "horizontal cell padding expressed in placement site widths; when positive overrides cell_padding_x at database setup",
+        "default": 0
+    },
+    "single_side_cell_padding_flag": {
+        "description": "whether horizontal cell padding adds 1x width on the right side only (1) instead of 2x symmetric left+right width (0)",
         "default": 0
     },
     "bndry_padding_x": {

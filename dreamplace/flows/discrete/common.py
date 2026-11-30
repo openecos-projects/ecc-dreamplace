@@ -146,7 +146,9 @@ def virtual_timing_area(owner, model, state=None):
         widths = owner.data.flat_libcell_width[cell_ids].double()
         heights = owner.data.flat_libcell_height[cell_ids].double()
         counts = state.activation_param.detach().double().sum(dim=0).to(widths.device)
-        padding = 2.0 * float(getattr(owner.params, "cell_padding_x", 0.0))
+        from dreamplace.cell_padding import total_cell_padding_width
+
+        padding = total_cell_padding_width(owner.params)
         return float(((widths + padding) * heights * counts).sum())
     width, height = model._segment_virtual_buffer_size()
     if hasattr(state, "z_param"):
@@ -466,12 +468,14 @@ def _legal_buffer_cell_areas(data, placedb, params) -> list[float]:
         return []
     num_w = len(widths)
     num_h = len(heights)
-    padding_x = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
+    from dreamplace.cell_padding import total_cell_padding_width
+
+    total_pad = total_cell_padding_width(params)
     areas = []
     for cid in cell_ids:
         if not (0 <= cid < num_w and 0 <= cid < num_h):
             return []
-        w = float(widths[cid]) + 2.0 * padding_x
+        w = float(widths[cid]) + total_pad
         h = float(heights[cid])
         area = w * h
         if math.isfinite(area) and area > 0.0:

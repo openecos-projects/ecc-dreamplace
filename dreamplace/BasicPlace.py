@@ -2639,7 +2639,8 @@ class BasicPlace(nn.Module):
                     return res, node_max_disp
                 return net_weights, node_max_disp
 
-            for i in range(1):
+            num_dp_iters = max(1, int(getattr(params, "detailed_place_iters", 1) or 1))
+            for i in range(num_dp_iters):
                 cur_weights, cur_max_disp = _resolve_guidance(pos1, f"iter{i}_pre_kr_ism")
                 pos1 = kr(pos1, scale_factor, net_weights=cur_weights, node_max_disp=cur_max_disp)
                 legal = self.op_collections.legality_check_op(pos1)

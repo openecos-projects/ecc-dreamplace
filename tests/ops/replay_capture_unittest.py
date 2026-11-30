@@ -212,15 +212,20 @@ class ReplayCaptureTest(unittest.TestCase):
                    "label": "ok", "nan": float("nan"), "positive": np.float32(np.inf),
                    "negative": -np.inf, "array": np.array([2]), "rounds": [1, 2]}
         expected = {"count": 7, "score": 1.5, "accepted": True, "label": "ok"}
+        stamp = 10**16
         with tempfile.TemporaryDirectory() as tmp, patch.dict(
             os.environ, {"ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10"}
-        ), patch("dreamplace.replay_capture.time.monotonic_ns", return_value=20):
+        ), patch("dreamplace.replay_capture.time.monotonic_ns", return_value=stamp), patch(
+            "dreamplace.replay_capture._aux_sequence", iter(range(2))
+        ):
             raw_db = SimpleNamespace(module=SimpleNamespace(replay_geometry=lambda: "{}"))
             for phase, summary in (("first", metrics), ("second", None)):
                 capture_native_backend(raw_db, phase, summary)
-            paths = list(Path(tmp).glob("dp-native-20-*.json"))
-            self.assertEqual(len(paths), 2)
+            paths = sorted(Path(tmp).glob("dp-native-*.json"))
+            self.assertEqual([path.name for path in paths], [f"dp-native-{stamp}-{i}.json" for i in range(2)])
             frames = [json.loads(path.read_text()) for path in paths]
+            self.assertEqual([frame["sequence"] for frame in frames], [0, 1])
+            self.assertEqual([frame["elapsed_ns"] for frame in frames], [stamp - 10] * 2)
             by_phase = {frame["phase"]: frame["metrics"] for frame in frames}
             self.assertEqual(by_phase, {"first": expected, "second": {}})
             self.assertIs(by_phase["first"]["accepted"], True)

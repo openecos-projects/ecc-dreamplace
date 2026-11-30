@@ -47,10 +47,6 @@ def _write_frame(path, *parts):
         raise
 
 
-def _aux_path(directory, prefix, stamp):
-    return Path(directory) / f"{prefix}-{stamp}-{next(_aux_sequence)}.json"
-
-
 class PlacementReplayCapture:
     def __init__(self, directory, start_ns):
         self.directory = Path(directory)
@@ -232,10 +228,11 @@ def capture_native_backend(raw_db, phase, metrics=None):
         geometry = api.replay_geometry().strip()
         if not (geometry.startswith("{") and geometry.endswith("}")):
             raise ValueError("Native replay geometry must be a JSON object")
-        frame = {"sequence": stamp, "elapsed_ns": stamp - start_ns,
+        seq = next(_aux_sequence)
+        frame = {"sequence": seq, "elapsed_ns": stamp - start_ns,
                  "phase": phase, "subflow": "native commit", "state_domain": "native_committed",
                  "metrics": _sanitize_metrics(metrics)}
-        _write_frame(_aux_path(directory, "dp-native", stamp),
+        _write_frame(Path(directory) / f"dp-native-{stamp}-{seq}.json",
                      _compact_json(frame)[:-1], ',"objects":', geometry, "}")
         _native_revision += 1
     except Exception:

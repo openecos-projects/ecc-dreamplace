@@ -202,24 +202,52 @@ class EccdbPlaceIOBackend:
         return True
 
     def buffer_actions(self, actions):
+        ordered_actions = sorted(
+            enumerate(actions), key=lambda pair: pair[1].get("segment_tree_depth", -1)
+        )
+        if not ordered_actions:
+            return []
+
+        requested_masters = {
+            action.get("buffer_master_name") for _, action in ordered_actions
+        }
+        libcell_index = {}
+        for cell_index, name in enumerate(self.pydb.flat_libcell_names):
+            if name in requested_masters:
+                libcell_index.setdefault(name, cell_index)
+
+        ports_by_index = {}
+        for cell_index in libcell_index.values():
+            port_start = int(self.pydb.cell_id_2_libpin_id_start[cell_index])
+            port_end = int(self.pydb.cell_id_2_libpin_id_start[cell_index + 1])
+            ports_by_index[cell_index] = set(
+                self.pydb.flat_lib_pin_names[port_start:port_end]
+            )
+
+        arcs_by_index = {cell_index: set() for cell_index in ports_by_index}
+        if arcs_by_index:
+            for input_pin, output_pin, cell_index, *_ in self.pydb.flat_libarc_info:
+                ports = ports_by_index.get(cell_index)
+                if ports and input_pin in ports and output_pin in ports:
+                    arcs_by_index[cell_index].add((input_pin, output_pin))
+
         rows = []
         occupied = set(self.pydb.node_names) | set(self.pydb.net_names)
         ancestry = {}
         next_name = 0
-        for index, action in sorted(enumerate(actions), key=lambda pair: pair[1].get("segment_tree_depth", -1)):
+        for index, action in ordered_actions:
             if action["action_kind"] != "buffer_insert":
                 raise ValueError("unsupported placement buffer action")
             sink_pins = list(action.get("downstream_pin_names") or [action["load_pin_name"]])
             net = action["net_name"]
             master = action["buffer_master_name"]
-            start = int(self.pydb.flat_libcell_names.index(master))
-            port_start = int(self.pydb.cell_id_2_libpin_id_start[start])
-            port_end = int(self.pydb.cell_id_2_libpin_id_start[start + 1])
-            ports = set(self.pydb.flat_lib_pin_names[port_start:port_end])
-            arcs = [(a, b) for a, b, i, *_ in self.pydb.flat_libarc_info if i == start and a in ports and b in ports]
-            if len(set(arcs)) != 1:
+            cell_index = libcell_index.get(master)
+            if cell_index is None:
+                raise ValueError(f"{master!r} is not in list")
+            arcs = arcs_by_index[cell_index]
+            if len(arcs) != 1:
                 raise ValueError(f"buffer master {master!r} has no unique input/output arc")
-            input_pin, output_pin = arcs[0]
+            input_pin, output_pin = next(iter(arcs))
             while f"eccdb_buffer_{next_name}" in occupied or f"eccdb_buffer_net_{next_name}" in occupied:
                 next_name += 1
             name, downstream = f"eccdb_buffer_{next_name}", f"eccdb_buffer_net_{next_name}"

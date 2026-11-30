@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
-from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable
+from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
 
 
 @pytest.fixture
@@ -95,7 +95,8 @@ def pydb():
     )
 
 
-def test_read_hold_schema_from_columnar_table(pydb):
+@pytest.fixture
+def columnar_timing(pydb):
     timing = vars(pydb).copy()
     arc_info = np.asarray(timing.pop("flat_libarc_info"))
     timing.update(
@@ -109,17 +110,68 @@ def test_read_hold_schema_from_columnar_table(pydb):
     ):
         (row,) = timing.pop(rows)
         timing[columns] = {name: [value] for name, value in row.items()}
-    geometry = SimpleNamespace(node_names=[], pin_names=pydb.pin_names, net_names=[])
-    table = ColumnarPlaceTable(geometry, SimpleNamespace(**timing), backend=None)
+    timing.pop("pin_names")
+    timing["timing_parasitics_initialization"] = "placement"
+    timing["main_id_is_sizeable"] = [1]
+    for name, value in timing.items():
+        if name.endswith("_valid") or name in (
+            "flat_libarc_is_latch_data", "main_id_is_sizeable",
+        ):
+            timing[name] = np.array(value, dtype=np.int32)
+            timing[name].setflags(write=False)
+    return SimpleNamespace(**timing)
 
+
+@pytest.fixture
+def hold_backend(pydb, columnar_timing):
+    geometry = SimpleNamespace(node_names=[], pin_names=pydb.pin_names, net_names=[])
+    backend = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    backend.pydb = None
+    backend.timing_enabled = backend.hold_enabled = True
+    backend.session = SimpleNamespace(
+        physical_table=lambda *, fresh: geometry,
+        refresh_timing=lambda mode: columnar_timing,
+    )
+    return backend
+
+
+def test_read_hold_schema_from_columnar_table(pydb, columnar_timing, hold_backend):
+    native_latch_data = columnar_timing.flat_libarc_is_latch_data
+    table = hold_backend.read_tables("full_rebuild")
     result = read_hold_timing_schema(table)
 
+    assert native_latch_data.dtype == np.int32
+    np.testing.assert_array_equal(result.lib_arc_is_latch_data, [False], strict=True)
+    np.testing.assert_array_equal(table.main_id_is_sizeable, [True], strict=True)
+    for name in vars(columnar_timing):
+        if name.endswith("_valid"):
+            assert getattr(table, name).dtype == np.bool_
     arcs = table.flat_libarc_info
     assert len(arcs) == 1
     assert list(arcs) == list(arcs) == [("CLK", "D", 0, 0, 1, 1)]
     assert len(table.hold_contexts) == 1
     assert [asdict(context) for context in result.contexts] == pydb.hold_contexts
     assert [asdict(launch) for launch in result.launches] == pydb.hold_launches
+
+
+@pytest.mark.parametrize(
+    "name,corrupt",
+    [
+        ("flat_libarc_is_latch_data", [-1]),
+        ("main_id_is_sizeable", [2]),
+        ("endpoints_max_valid", [[0, 2]]),
+        ("startpoints_min_valid", [[1, -1]]),
+    ],
+)
+def test_read_tables_rejects_nonbinary_timing_flags(
+    name, corrupt, columnar_timing, hold_backend,
+):
+    setattr(columnar_timing, name, np.array(corrupt, dtype=np.int32))
+
+    with pytest.raises(RuntimeError, match=rf"{name} must contain only 0 or 1"):
+        hold_backend.read_tables("full_rebuild")
+
+    assert hold_backend.pydb is None
 
 
 def test_min_only_endpoint_and_signed_check_keep_paired_state(pydb):

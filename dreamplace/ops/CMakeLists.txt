@@ -72,7 +72,7 @@ install(
     FILES ${MACRO_REFINEMENT_INSTALL_SRCS} DESTINATION dreamplace/ops/macro_refinement
     )
 
-foreach(PURE_PY_OP buffer_insertion discrete_gradient_topk gate_projection physical_action m2_legalize)
+foreach(PURE_PY_OP buffer_insertion discrete_gradient_topk gate_projection physical_action m2_legalize placeio_eccdb)
     install(
         DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${PURE_PY_OP}
         DESTINATION dreamplace/ops

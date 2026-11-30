@@ -842,7 +842,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             return False
         return (
             bool(getattr(params, "openroad_backed_aimp_db", False))
-            or getattr(params, "place_io_engine", None) in {"openroad", "ecc"}
+            or getattr(params, "place_io_engine", None) in {"openroad", "ecc", "eccdb"}
             or getattr(params, "aimp_db_source", None) == "openroad"
         )
 

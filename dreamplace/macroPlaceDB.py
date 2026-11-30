@@ -2624,7 +2624,7 @@ class MacroPlaceDB(object):
         return values
 
     def _normalize_flat_libcell_geometry(self, values, name, expected_num_cells):
-        values = np.asarray(values, dtype=self.dtype)
+        values = np.array(values, dtype=self.dtype, copy=True)
         if values.ndim != 1:
             raise ValueError(f"{name} must be 1D, got shape {values.shape}")
         if expected_num_cells is not None and len(values) != int(expected_num_cells):
@@ -3349,7 +3349,7 @@ class MacroPlaceDB(object):
         return output_path
 
     def _normalize_flat_libpin_offsets(self, values, name, expected_num_libpins):
-        arr = np.asarray(values, dtype=self.dtype)
+        arr = np.array(values, dtype=self.dtype, copy=True)
         if arr.ndim != 1:
             raise ValueError(f"{name} must be 1D, got shape {arr.shape}")
         if expected_num_libpins is not None and len(arr) != int(expected_num_libpins):
@@ -4539,6 +4539,8 @@ class MacroPlaceDB(object):
                 self.hold_timing_data.min_pin_caps
             )
         columnar = getattr(params, "place_io_engine", "ieda") in {"ecc", "eccdb"}
+        # Native lookup columns can share storage. Arrays mutated by placement
+        # or topology updates need their own writable buffers.
         array = np.asarray if columnar else np.array
         self.num_physical_nodes = pydb.num_nodes
         self.num_terminals = pydb.num_terminals
@@ -4588,11 +4590,11 @@ class MacroPlaceDB(object):
         # It is not good to use the place_io OP to round the positions.
         # Currently we only support BOOKSHELF format.
 
-        self.node_x = array(pydb.node_x, dtype=self.dtype)
-        self.node_y = array(pydb.node_y, dtype=self.dtype)
-        self.node_orient = array(pydb.node_orient, dtype=np.bytes_)
-        self.node_size_x = array(pydb.node_size_x, dtype=self.dtype)
-        self.node_size_y = array(pydb.node_size_y, dtype=self.dtype)
+        self.node_x = np.array(pydb.node_x, dtype=self.dtype, copy=True)
+        self.node_y = np.array(pydb.node_y, dtype=self.dtype, copy=True)
+        self.node_orient = np.array(pydb.node_orient, dtype=np.bytes_, copy=True)
+        self.node_size_x = np.array(pydb.node_size_x, dtype=self.dtype, copy=True)
+        self.node_size_y = np.array(pydb.node_size_y, dtype=self.dtype, copy=True)
         self.node_is_hard_macro = np.array(
             pydb.node_is_hard_macro, dtype=np.bool_, copy=True)
         self.macro_writeback_candidate = np.array(
@@ -4606,43 +4608,43 @@ class MacroPlaceDB(object):
             pydb.node2orig_node_map, dtype=np.int32)
         self.pin_direct = array(pydb.pin_direct, dtype=np.bytes_)
         # BUG all the pin offsets are -1
-        self.pin_offset_x = array(pydb.pin_offset_x, dtype=self.dtype)
-        self.pin_offset_y = array(pydb.pin_offset_y, dtype=self.dtype)
+        self.pin_offset_x = np.array(pydb.pin_offset_x, dtype=self.dtype, copy=True)
+        self.pin_offset_y = np.array(pydb.pin_offset_y, dtype=self.dtype, copy=True)
         self.pin_names = array(pydb.pin_names, dtype=np.bytes_)
-        self.net_name2id_map = pydb.net_name2id_map
+        self.net_name2id_map = dict(pydb.net_name2id_map)
         self.pin_name2id_map = getattr(pydb, "pin_name2id_map", {})
         self.net_names = array(pydb.net_names, dtype=np.bytes_)
         self.clock_net_names = tuple(
             name.decode("utf-8") if isinstance(name, bytes) else str(name)
             for name in getattr(pydb, "clock_net_names", [])
         )
-        self.net2pin_map = pydb.net2pin_map
+        self.net2pin_map = pydb.net2pin_map if columnar else list(pydb.net2pin_map)
         self.flat_net2pin_map = array(pydb.flat_net2pin_map, dtype=np.int32)
         self.flat_net2pin_start_map = array(
             pydb.flat_net2pin_start_map, dtype=np.int32)
-        self.net_weights = array(pydb.net_weights, dtype=self.dtype)
-        self.net_weight_deltas = array(
+        self.net_weights = np.array(pydb.net_weights, dtype=self.dtype, copy=True)
+        self.net_weight_deltas = np.array(
             getattr(pydb, "net_weight_deltas", [0.0] * len(self.net_names)),
-            dtype=self.dtype)
-        self.net_criticality = array(
+            dtype=self.dtype, copy=True)
+        self.net_criticality = np.array(
             getattr(pydb, "net_criticality", [0.0] * len(self.net_names)),
-            dtype=self.dtype)
-        self.net_criticality_deltas = array(
+            dtype=self.dtype, copy=True)
+        self.net_criticality_deltas = np.array(
             getattr(pydb, "net_criticality_deltas", [0.0] * len(self.net_names)),
-            dtype=self.dtype)
-        self.node2pin_map = pydb.node2pin_map
+            dtype=self.dtype, copy=True)
+        self.node2pin_map = pydb.node2pin_map if columnar else list(pydb.node2pin_map)
         self.flat_node2pin_map = array(
             pydb.flat_node2pin_map, dtype=np.int32)
         self.flat_node2pin_start_map = array(
             pydb.flat_node2pin_start_map, dtype=np.int32)
         self.pin2node_map = array(pydb.pin2node_map, dtype=np.int32)
-        self.pin2net_map = array(pydb.pin2net_map, dtype=np.int32)
-        self.rows = array(pydb.rows, dtype=self.dtype)
-        self.regions = pydb.regions
-        for i in range(len(self.regions)):
-            self.regions[i] = array(self.regions[i], dtype=self.dtype)
-        self.flat_region_boxes = array(
-            pydb.flat_region_boxes, dtype=self.dtype)
+        self.pin2net_map = np.array(pydb.pin2net_map, dtype=np.int32, copy=True)
+        self.rows = np.array(pydb.rows, dtype=self.dtype, copy=True)
+        self.regions = [
+            np.array(region, dtype=self.dtype, copy=True) for region in pydb.regions
+        ]
+        self.flat_region_boxes = np.array(
+            pydb.flat_region_boxes, dtype=self.dtype, copy=True)
         self.flat_region_boxes_start = array(
             pydb.flat_region_boxes_start, dtype=np.int32)
         self.node2fence_region_map = array(
@@ -4676,9 +4678,11 @@ class MacroPlaceDB(object):
             self.unit_vertical_capacities = array(
                 pydb.unit_vertical_capacities, dtype=self.dtype)
             if hasattr(pydb, "min_wire_widths") and len(pydb.min_wire_widths):
-                self.min_wire_widths = array(pydb.min_wire_widths, dtype=self.dtype)
+                self.min_wire_widths = np.array(
+                    pydb.min_wire_widths, dtype=self.dtype, copy=True)
             if hasattr(pydb, "min_wire_spacings") and len(pydb.min_wire_spacings):
-                self.min_wire_spacings = array(pydb.min_wire_spacings, dtype=self.dtype)
+                self.min_wire_spacings = np.array(
+                    pydb.min_wire_spacings, dtype=self.dtype, copy=True)
             self.initial_horizontal_demand_map = array(pydb.initial_horizontal_demand_map, dtype=self.dtype).reshape(
                 (-1, self.num_routing_grids_x, self.num_routing_grids_y)).sum(axis=0)
             self.initial_vertical_demand_map = array(pydb.initial_vertical_demand_map, dtype=self.dtype).reshape(
@@ -4700,17 +4704,13 @@ class MacroPlaceDB(object):
                 (self.num_routing_grids_x, self.num_routing_grids_y),
                 dtype=self.dtype)
 
-        if not columnar:
-            # convert node2pin_map to array of array
-            for i in range(len(self.node2pin_map)):
-                self.node2pin_map[i] = array(
-                    self.node2pin_map[i], dtype=np.int32)
-            self.node2pin_map = array(self.node2pin_map, dtype=object)
+        for pin_map in (self.node2pin_map, self.net2pin_map):
+            for i, pins in enumerate(pin_map):
+                pin_map[i] = np.array(pins, dtype=np.int32, copy=True)
 
-            # convert net2pin_map to array of array
-            for i in range(len(self.net2pin_map)):
-                self.net2pin_map[i] = array(self.net2pin_map[i], dtype=np.int32)
-            self.net2pin_map = array(self.net2pin_map, dtype=object)
+        if not columnar:
+            self.node2pin_map = np.array(self.node2pin_map, dtype=object)
+            self.net2pin_map = np.array(self.net2pin_map, dtype=object)
 
         # convert the max_net_weight from params
         # note that infinity may be included so we need a type cast
@@ -4812,8 +4812,8 @@ class MacroPlaceDB(object):
             #     pydb.cells_by_level, dtype=np.int32)
             # self.cells_by_reverse_level = self.get_inhomogeneous_list_to_ndarray(
             #     pydb.cells_by_reverse_level, dtype=np.int32)
-            self.net2driver_pin_map = array(
-                pydb.net2driver_pin_map, dtype=np.int32)
+            self.net2driver_pin_map = np.array(
+                pydb.net2driver_pin_map, dtype=np.int32, copy=True)
 
 
             self.inrdelays = array(pydb.inrdelays, dtype=self.dtype)
@@ -6301,10 +6301,11 @@ row height = %g, site width = %g
         node_y = np.rint(node_y).astype(np.int64)
         sizing_mode = getattr(params, "placement_sizing_mode", "place_only")
         engine = getattr(params, "place_io_engine", "ieda")
+        is_eccdb = engine in ("ecc", "eccdb")
         sizing_result = None
         if sizing_mode != "place_only":
             sizing_result = self.write_sizing_back()
-            if engine in ("ecc", "eccdb") and (
+            if is_eccdb and (
                 not isinstance(sizing_result, dict)
                 or not sizing_result.get("ok")
                 or int(sizing_result.get("accepted_count", 0))
@@ -6321,7 +6322,7 @@ row height = %g, site width = %g
         )
         recorder = getattr(params, "_replay_capture", None)
         will_refresh = (
-            engine in ("ecc", "eccdb")
+            is_eccdb
             and getattr(self.rawdb, "timing_enabled", False)
             and isinstance(sizing_result, dict)
             and bool(sizing_result.get("ok"))
@@ -6333,7 +6334,7 @@ row height = %g, site width = %g
             # Refresh captures committed native DBU geometry. The current pydb
             # still has the old masters until refresh rebuilds it.
             self.refresh_from_ecc_backend(
-                refresh_mode="incremental_sizing" if params.place_io_engine in {"ecc", "eccdb"} else "full_rebuild",
+                refresh_mode="incremental_sizing",
                 rebuild_mode="full_rebuild",
             )
         elif recorder is not None and (engine != "openroad" or sizing_mode == "place_only"):

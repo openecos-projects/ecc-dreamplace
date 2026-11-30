@@ -29,6 +29,29 @@ def write_def(database, filename):
     return True
 
 
+class _ZippedRows:
+    """A reusable, lazy row view over fixed-length columns."""
+
+    def __init__(self, *columns):
+        self._columns = columns
+        self._length = min(map(len, columns), default=0)
+
+    def __len__(self):
+        return self._length
+
+    def __iter__(self):
+        return zip(*self._columns)
+
+
+class _ColumnDictRows(_ZippedRows):
+    def __init__(self, columns):
+        super().__init__(*columns.values())
+        self._keys = tuple(columns)
+
+    def __iter__(self):
+        return (dict(zip(self._keys, values)) for values in super().__iter__())
+
+
 class ColumnarPlaceTable:
     def __init__(self, geometry, timing, backend):
         self.geometry = geometry
@@ -64,27 +87,29 @@ class ColumnarPlaceTable:
 
     @property
     def flat_libcell_info(self):
-        return zip(self.flat_libcell_names, *self.flat_libcell_info_indices.T.tolist())
+        return _ZippedRows(self.flat_libcell_names, *self.flat_libcell_info_indices.T)
 
     @property
     def flat_libarc_info(self):
-        return zip(self.flat_libarc_source_ports, self.flat_libarc_sink_ports, *self.flat_libarc_info_indices.T)
+        return _ZippedRows(
+            self.flat_libarc_source_ports,
+            self.flat_libarc_sink_ports,
+            *self.flat_libarc_info_indices.T,
+        )
 
     @property
     def flat_libcell_main_id2size_vt_limit(self):
-        return zip(self.flat_libcell_family_names, *self.flat_libcell_family_limits.T.tolist())
+        return _ZippedRows(
+            self.flat_libcell_family_names, *self.flat_libcell_family_limits.T
+        )
 
     @property
     def hold_launches(self):
-        return self._column_rows(self.hold_launch_columns)
+        return _ColumnDictRows(self.hold_launch_columns)
 
     @property
     def hold_contexts(self):
-        return self._column_rows(self.hold_context_columns)
-
-    @staticmethod
-    def _column_rows(columns):
-        return (dict(zip(columns, values)) for values in zip(*columns.values()))
+        return _ColumnDictRows(self.hold_context_columns)
 
     def write_macro_placement_back(self, x, y):
         return self.backend.session.apply_placement(x, y, "macro")

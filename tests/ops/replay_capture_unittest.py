@@ -251,6 +251,21 @@ class ReplayCaptureTest(unittest.TestCase):
             self.assertEqual(by_phase, {"first": expected, "second": {}})
             self.assertIs(by_phase["first"]["accepted"], True)
 
+    def test_placement_sample_sanitizes_metrics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder, params, db = self.make_placement(tmp)
+            recorder.sample(params, db, [0, 0], "initial_working_state", metrics={
+                "count": np.int64(7), "score": np.float32(1.5), "accepted": np.bool_(True),
+                "label": "ok", "nan": np.float64(np.nan), "positive": np.inf,
+                "negative": np.float32(-np.inf), "array": np.array([2]),
+            })
+            frame_path, = Path(tmp).iterdir()
+            frame = json.loads(frame_path.read_text(encoding="utf-8"))
+            self.assertEqual(frame["metrics"], {
+                "sampled_instances": 1, "count": 7, "score": 1.5, "accepted": True, "label": "ok",
+            })
+            self.assertIs(frame["metrics"]["accepted"], True)
+
     def test_apply_uses_native_refresh_geometry_after_sizing(self):
         from dreamplace.macroPlaceDB import MacroPlaceDB
 
@@ -298,6 +313,38 @@ class ReplayCaptureTest(unittest.TestCase):
                 self.assertEqual(sample.call_args.args[3], "native_writeback")
                 self.assertEqual(sample.call_args.kwargs, {"committed": True})
                 self.assertEqual(events, ["size", "place", "refresh", "place"])
+
+    def test_apply_skips_openroad_committed_sample_after_sizing(self):
+        from dreamplace.macroPlaceDB import MacroPlaceDB
+
+        for mode in ("joint", "size_only", "place_only"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as tmp:
+                recorder, params, db = self.make_placement(tmp)
+                params.placement_sizing_mode = mode
+                params.place_io_engine = "openroad"
+                db.num_movable_nodes = 1
+                db.node_x = np.zeros(1)
+                db.node_y = np.zeros(1)
+                db.write_sizing_back = Mock(return_value={"ok": True, "accepted_count": 1})
+                db.write_placement_back = Mock()
+
+                MacroPlaceDB.apply(db, params, [5], [15])
+
+                x, y = db.write_placement_back.call_args.args
+                np.testing.assert_array_equal(x, [5])
+                np.testing.assert_array_equal(y, [15])
+                self.assertEqual(db.write_placement_back.call_args.kwargs, {
+                    "refresh_parasitics": mode != "size_only",
+                })
+                if mode == "place_only":
+                    db.write_sizing_back.assert_not_called()
+                    frame_path, = Path(tmp).iterdir()
+                    frame = json.loads(frame_path.read_text(encoding="utf-8"))
+                    self.assertEqual(frame["state_domain"], "native_committed")
+                    self.assertEqual(frame["objects"]["inst:a"]["bbox"], [5, 15, 9, 17])
+                else:
+                    db.write_sizing_back.assert_called_once()
+                    self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_optimizer_and_committed_vectors_exclude_fillers_and_preserve_dbu(self):
         with tempfile.TemporaryDirectory() as tmp:

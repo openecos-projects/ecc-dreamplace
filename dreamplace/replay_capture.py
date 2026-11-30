@@ -213,7 +213,8 @@ class PlacementReplayCapture:
                      "phase": phase, "iteration": iteration,
                      "subflow": "save data" if committed else ("macro placement" if macro else "run placement"),
                      "state_domain": "native_committed" if committed else "algorithm_state",
-                     "objects": objects, "metrics": {"sampled_instances": len(objects)-1, **(metrics or {})}}
+                     "objects": objects,
+                     "metrics": {"sampled_instances": len(objects) - 1, **_sanitize_metrics(metrics)}}
             path = self.directory / f"dp-{self.sequence:06d}.json"
             _write_frame(path, _compact_json(frame))
             self._last_snapshot = snapshot

@@ -118,9 +118,7 @@ class ReplayCaptureTest(unittest.TestCase):
         }):
             payload = '{ "inst:a" : {"name":"brace }"} }'
             raw_db = SimpleNamespace(module=SimpleNamespace(replay_geometry=lambda: " " + payload + "\n"))
-            with patch("dreamplace.replay_capture.json.loads", side_effect=AssertionError) as loads:
-                capture_native_backend(raw_db, 'phase "a"')
-                loads.assert_not_called()
+            capture_native_backend(raw_db, 'phase "a"')
             serialized = next(Path(tmp).glob("dp-native-*.json")).read_text()
             self.assertIn(payload, serialized)
             frame = json.loads(serialized)
@@ -165,8 +163,9 @@ class ReplayCaptureTest(unittest.TestCase):
             recorder.sample(params, db, [0, 0], "placement_end")
             self.assertTrue((Path(tmp) / "dp-000001.json").is_file())
 
-    def test_native_capture_rejects_non_object_payload(self):
-        for payload in ("[]", "{", "}", ""):
+    def test_native_capture_rejects_invalid_geometry(self):
+        for payload in ("[]", "{", "}", "", '{"a":}', '{"a":[NaN]}', '{"a":Infinity}',
+                        '{"a":-Infinity}', '{"a":1e999}'):
             with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp, patch.dict(
                 os.environ, {"ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10"},
             ):
@@ -175,22 +174,44 @@ class ReplayCaptureTest(unittest.TestCase):
                     capture_native_backend(raw_db, "native_commit")
                 self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "error.json"])
 
-    def test_failed_writes_stop_and_remove_temporary(self):
+    def test_failed_writes_stop_and_publish_error_atomically(self):
+        replace_file = os.replace
         for kind in ("sample", "native"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 "ECC_REPLAY_CAPTURE_DIR": tmp, "ECC_REPLAY_START_NS": "10",
-            }), patch.object(Path, "replace", side_effect=OSError) as replace:
+            }):
+                marker = Path(tmp) / "error.json"
+                old_error = '{"error":"previous failure"}'
+                marker.write_text(old_error, encoding="utf-8")
+
+                def fail_frame_replace(source, target):
+                    self.assertEqual(source.parent, target.parent)
+                    if target != marker:
+                        raise OSError("cannot replace replay frame")
+                    self.assertEqual(marker.read_text(encoding="utf-8"), old_error)
+                    self.assertIn("capture failed", json.loads(source.read_text(encoding="utf-8"))["error"])
+                    replace_file(source, target)
+
                 recorder, params, db = self.make_placement(tmp)
                 raw = Mock()
                 raw.module.ecc.replay_geometry.return_value = "{}"
-                with self.assertLogs(level="ERROR"):
+                with (
+                    patch("dreamplace.replay_capture.os.replace", side_effect=fail_frame_replace) as replace,
+                    self.assertLogs(level="ERROR"),
+                ):
                     for _ in range(2):
                         if kind == "sample":
                             recorder.sample(params, db, [0, 0], "placement")
                         else:
                             capture_native_backend(raw, "commit")
-                replace.assert_called_once()
-                self.assertEqual(list(Path(tmp).iterdir()), [Path(tmp) / "error.json"])
+                self.assertEqual(replace.call_count, 2)
+                sources = [call.args[0] for call in replace.call_args_list]
+                self.assertEqual(len(set(sources)), 2)
+                for call in replace.call_args_list:
+                    source, target = call.args
+                    self.assertNotEqual(source, target.with_suffix(".tmp"))
+                self.assertEqual(list(Path(tmp).iterdir()), [marker])
+                self.assertIn("capture failed", json.loads(marker.read_text(encoding="utf-8"))["error"])
                 if kind == "native":
                     raw.module.ecc.replay_geometry.assert_called_once()
 
@@ -333,6 +354,42 @@ class ReplayCaptureTest(unittest.TestCase):
                     "inst:fixed": [160, 320, 210, 380], "die": [100, 200, 300, 400],
                 })
                 np.testing.assert_array_equal(pos, positions)
+
+    def test_invalid_placement_geometry_writes_error_marker(self):
+        cases = (
+            ("db", "pydb", None, "missing placement PyDB"),
+            ("db", "xh", np.nan, "invalid placement die bounds"),
+            ("db", "yh", -1, "invalid placement die bounds"),
+            ("db", "node_names", [], "incomplete placement instance data"),
+            ("db", "num_terminal_NIs", 2, "invalid placement instance count"),
+            ("pydb", "node_size_x", [], "incomplete placement instance data"),
+            ("pydb", "node_size_x", [np.nan], "nonfinite replay geometry"),
+            ("pydb", "node_size_y", [np.inf], "nonfinite replay geometry"),
+            ("pydb", "node_size_y", [1e30], "invalid value encountered"),
+            ("params", "shift_factor", [0], "invalid placement shift"),
+            ("params", "shift_factor", [np.inf, 0], "invalid placement shift"),
+        )
+        for owner, member, value, message in cases:
+            with self.subTest(member=member, value=value), tempfile.TemporaryDirectory() as tmp:
+                recorder, params, db = self.make_placement(tmp)
+                setattr({"db": db, "pydb": db.pydb, "params": params}[owner], member, value)
+                with self.assertLogs(level="ERROR") as logs:
+                    recorder.sample(params, db, [0, 0], "initial_working_state")
+                self.assertIn(message, logs.output[0])
+                marker, = Path(tmp).iterdir()
+                self.assertEqual(marker.name, "error.json")
+                self.assertEqual(json.loads(marker.read_text(encoding="utf-8")), {
+                    "error": "placement capture failed",
+                })
+
+    def test_non_utf8_instance_name_is_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recorder, params, db = self.make_placement(tmp)
+            db.node_names = [b"u\xff1"]
+            recorder.sample(params, db, [0, 0], "initial_working_state")
+            frame_path, = Path(tmp).iterdir()
+            frame = json.loads(frame_path.read_text(encoding="utf-8"))
+            self.assertEqual(frame["objects"]["inst:u\ufffd1"]["name"], "u\ufffd1")
 
     def test_solver_blockages_and_zero_area_terminals_are_not_instances(self):
         with tempfile.TemporaryDirectory() as tmp:

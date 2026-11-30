@@ -4,7 +4,9 @@ import hashlib
 import itertools
 import json
 import logging
+import math
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -37,14 +39,36 @@ def _sanitize_metrics(summary):
 
 
 def _write_frame(path, *parts):
-    temporary = path.with_suffix(".tmp")
+    temporary = None
     try:
-        with temporary.open("w", encoding="utf-8") as stream:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
             stream.writelines(parts)
-        temporary.replace(path)
+        os.replace(temporary, path)
     except Exception:
-        temporary.unlink(missing_ok=True)
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
         raise
+
+
+def _round_dbu(values):
+    if not np.isfinite(values).all():
+        raise ValueError("nonfinite replay geometry")
+    with np.errstate(invalid="raise"):
+        return np.rint(values).astype(np.int64)
+
+
+def _reject_json_constant(value):
+    raise ValueError(f"Invalid native replay JSON constant: {value}")
+
+
+def _parse_json_float(value):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Out-of-range native replay JSON number: {value}")
+    return number
 
 
 class PlacementReplayCapture:
@@ -95,6 +119,8 @@ class PlacementReplayCapture:
             if hasattr(pos, "detach"):
                 pos = pos.detach().cpu().numpy()
             pos = np.asarray(pos)
+            if pos.ndim != 1:
+                raise ValueError("invalid placement coordinate vector")
             if not np.isfinite(pos).all():
                 raise ValueError("nonfinite placement coordinates")
             # Committed node_x/y exclude virtual fillers; optimizer pos includes them.
@@ -102,13 +128,29 @@ class PlacementReplayCapture:
             if len(pos) % 2 or n < placedb.num_physical_nodes:
                 raise ValueError("invalid placement coordinate vector")
             scale = float(params.scale_factor)
-            shift = params.shift_factor
+            shift = np.asarray(params.shift_factor)
             if not np.isfinite(scale) or scale <= 0:
                 raise ValueError("invalid placement scale")
+            if shift.shape != (2,) or not np.isfinite(shift).all():
+                raise ValueError("invalid placement shift")
+            die = np.array([placedb.xl, placedb.yl, placedb.xh, placedb.yh])
+            if die.shape != (4,) or not np.isfinite(die).all() or np.any(die[2:] < die[:2]):
+                raise ValueError("invalid placement die bounds")
+            die = _round_dbu(die / scale + np.tile(shift, 2))
             instance_end = placedb.num_physical_nodes - getattr(placedb, "num_terminal_NIs", 0)
+            if not 0 <= instance_end <= placedb.num_physical_nodes:
+                raise ValueError("invalid placement instance count")
+            pydb = placedb.pydb
+            if pydb is None:
+                raise ValueError("missing placement PyDB")
             # Use the original master sizes, before padding or congestion inflation.
-            widths = np.rint(np.asarray(placedb.pydb.node_size_x)[:instance_end]).astype(np.int64)
-            heights = np.rint(np.asarray(placedb.pydb.node_size_y)[:instance_end]).astype(np.int64)
+            widths = np.asarray(pydb.node_size_x)
+            heights = np.asarray(pydb.node_size_y)
+            names = np.asarray(placedb.node_names)
+            if any(values.ndim != 1 or len(values) < instance_end for values in (widths, heights, names)):
+                raise ValueError("incomplete placement instance data")
+            widths = _round_dbu(widths[:instance_end])
+            heights = _round_dbu(heights[:instance_end])
             included = (widths > 0) & (heights > 0)
             blockage_end = placedb.fixed_slice.stop
             included[max(0, blockage_end - placedb.num_place_blockages):blockage_end] = False
@@ -142,16 +184,16 @@ class PlacementReplayCapture:
             if pin_halo_x >= 0 and (pin_halo_x or pin_halo_y):
                 x[placedb.movable_macro_idx] += placedb.is_pin_lower_x * pin_halo_x
                 y[placedb.movable_macro_idx] += placedb.is_pin_lower_y * pin_halo_y
-            x = np.rint(x / scale + shift[0]).astype(np.int64)
-            y = np.rint(y / scale + shift[1]).astype(np.int64)
+            x = _round_dbu(x / scale + shift[0])
+            y = _round_dbu(y / scale + shift[1])
             boxes = np.empty((np.count_nonzero(included), 4), dtype=np.int64)
             boxes[:, 0] = x[selected]
             boxes[:, 1] = y[selected]
             np.add(boxes[:, 0], widths[selected], out=boxes[:, 2])
             np.add(boxes[:, 1], heights[selected], out=boxes[:, 3])
-            die = np.rint(np.array([placedb.xl, placedb.yl, placedb.xh, placedb.yh]) / scale
-                          + [*shift, *shift]).astype(np.int64)
-            names = np.asarray(placedb.node_names)[:instance_end][selected]
+            if np.any(boxes[:, 2:] < boxes[:, :2]):
+                raise ValueError("out-of-range placement instance bounds")
+            names = names[:instance_end][selected]
             kinds = macros[selected]
             digest = hashlib.blake2b(boxes)
             digest.update(die)
@@ -163,7 +205,7 @@ class PlacementReplayCapture:
                 return
             objects = {}
             for raw, is_macro, box in zip(names, kinds, boxes):
-                name = raw.decode() if isinstance(raw, bytes) else str(raw)
+                name = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else str(raw)
                 objects["inst:" + name] = {"kind": "macro" if is_macro else "instance",
                                            "name": name, "bbox": box.tolist(), "placed": True}
             objects["die"] = {"kind": "die", "name": "placement region", "bbox": die.tolist()}
@@ -182,7 +224,7 @@ class PlacementReplayCapture:
         except Exception:
             logging.exception("Replay sampling disabled after capture failure")
             try:
-                (self.directory / "error.json").write_text('{"error":"placement capture failed"}')
+                _write_frame(self.directory / "error.json", '{"error":"placement capture failed"}')
             except OSError:
                 logging.exception("Cannot write Replay failure marker")
             self.directory = None
@@ -226,7 +268,8 @@ def capture_native_backend(raw_db, phase, metrics=None):
         module = raw_db.module
         api = getattr(module, "ecc", module)
         geometry = api.replay_geometry().strip()
-        if not (geometry.startswith("{") and geometry.endswith("}")):
+        if not isinstance(json.loads(geometry, parse_constant=_reject_json_constant,
+                                     parse_float=_parse_json_float), dict):
             raise ValueError("Native replay geometry must be a JSON object")
         seq = next(_aux_sequence)
         frame = {"sequence": seq, "elapsed_ns": stamp - start_ns,
@@ -239,6 +282,6 @@ def capture_native_backend(raw_db, phase, metrics=None):
         _failed_native_run = (directory, start)
         logging.exception("Native optimization Replay capture failed")
         try:
-            (Path(directory) / "error.json").write_text('{"error":"native optimization capture failed"}')
+            _write_frame(Path(directory) / "error.json", '{"error":"native optimization capture failed"}')
         except OSError:
             logging.exception("Cannot write Replay failure marker")

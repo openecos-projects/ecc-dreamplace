@@ -605,7 +605,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
         from dreamplace.cell_padding import set_active_cell_padding
 
         check_op = getattr(self.op_collections, "legality_check_op", None)
-        can_degrade = self._egr_padding_state is None
+        can_degrade = getattr(self, "_egr_padding_state", None) is None
         site_w = max(float(getattr(placedb, "site_width", 1.0) or 1.0), 1e-12)
         while True:
             cur_pad = float(getattr(params, "cell_padding_x", 0.0) or 0.0)

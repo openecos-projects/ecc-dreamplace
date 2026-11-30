@@ -68,7 +68,7 @@ class ColumnarPlaceTable:
 
     @staticmethod
     def _csr_rows(values, starts):
-        rows = np.empty(len(starts) - 1, dtype=object)
+        rows = np.empty(max(0, len(starts) - 1), dtype=object)
         for i, (begin, end) in enumerate(zip(starts, starts[1:])):
             rows[i] = values[begin:end]
         return rows
@@ -162,13 +162,18 @@ class EccdbPlaceIOBackend:
         grid_y = int(getattr(params, "route_num_bins_y", 512) or 512)
         routability = bool(getattr(params, "routability_opt_flag", False))
         spef_path = str(inputs.get("spef_path") or inputs.get("spef") or "")
+        hierarchy_verilog = str(inputs.get("hierarchy_verilog") or inputs.get("verilog") or "")
+        lib = inputs.get("lib")
+        if isinstance(lib, (str, Path)):
+            lib = [lib]
         self.session = PlaceSession(database, {
             **asdict(export),
             "with_routability": routability,
             "grid_x": grid_x,
             "grid_y": grid_y,
             "threads": int(inputs.get("thread_number") or 1),
-            "liberty_paths": [str(path) for path in inputs.get("lib", ())],
+            "liberty_paths": [str(path) for path in lib] if lib is not None else [],
+            "hierarchy_verilog": hierarchy_verilog,
             "sdc_path": str(inputs.get("sdc") or ""),
             "spef_path": spef_path,
             "work_dir": str(inputs.get("work_dir") or ""),
@@ -190,8 +195,14 @@ class EccdbPlaceIOBackend:
             for name, value in vars(timing).items():
                 if name in ("timing_sparse", "timing_min_sparse"):
                     value["metadata"] = json.loads(value.pop("metadata_json"))
-                elif name.endswith("_valid"):
-                    setattr(timing, name, np.asarray(value, dtype=np.bool_))
+                elif name.endswith("_valid") or name in (
+                    "flat_libarc_is_latch_data",
+                    "main_id_is_sizeable",
+                ):
+                    column = np.asarray(value)
+                    if column.dtype != np.bool_ and np.any((column != 0) & (column != 1)):
+                        raise RuntimeError(f"ECC timing column {name} must contain only 0 or 1")
+                    setattr(timing, name, column.astype(np.bool_, copy=False))
         table = ColumnarPlaceTable(geometry, timing, self)
         if timing is not None:
             from dreamplace.ops.placeio_eccdb.timing_schema import validate_timing_schema

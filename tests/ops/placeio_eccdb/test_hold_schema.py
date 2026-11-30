@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
+from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable
 
 
 @pytest.fixture
@@ -92,6 +93,33 @@ def pydb():
             )
         ],
     )
+
+
+def test_read_hold_schema_from_columnar_table(pydb):
+    timing = vars(pydb).copy()
+    arc_info = np.asarray(timing.pop("flat_libarc_info"))
+    timing.update(
+        flat_libarc_source_ports=["CLK"],
+        flat_libarc_sink_ports=["D"],
+        flat_libarc_info_indices=arc_info[:, 2:],
+    )
+    for rows, columns in (
+        ("hold_launches", "hold_launch_columns"),
+        ("hold_contexts", "hold_context_columns"),
+    ):
+        (row,) = timing.pop(rows)
+        timing[columns] = {name: [value] for name, value in row.items()}
+    geometry = SimpleNamespace(node_names=[], pin_names=pydb.pin_names, net_names=[])
+    table = ColumnarPlaceTable(geometry, SimpleNamespace(**timing), backend=None)
+
+    result = read_hold_timing_schema(table)
+
+    arcs = table.flat_libarc_info
+    assert len(arcs) == 1
+    assert list(arcs) == list(arcs) == [("CLK", "D", 0, 0, 1, 1)]
+    assert len(table.hold_contexts) == 1
+    assert [asdict(context) for context in result.contexts] == pydb.hold_contexts
+    assert [asdict(launch) for launch in result.launches] == pydb.hold_launches
 
 
 def test_min_only_endpoint_and_signed_check_keep_paired_state(pydb):

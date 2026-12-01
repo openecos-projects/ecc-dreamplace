@@ -1,7 +1,13 @@
-cmake_minimum_required(VERSION 3.14)
+cmake_minimum_required(VERSION 3.24)
 
 project(DREAMPlace LANGUAGES CXX)
 set(CMAKE_VERBOSE_MAKEFILE ON)
+
+option(DREAMPLACE_USE_EXTERNAL_OPENROAD
+  "Build the optional placeio_openroad backend against an externally built OpenROAD"
+  OFF)
+
+# set(PYTHON_EXECUTABLE "/home/zhaoxueyan/anaconda3/envs/PlaceOPT/bin/python")
 
 if (CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set (CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/install" CACHE PATH "Prefix prepended to install directories" FORCE )
@@ -80,7 +86,7 @@ message(STATUS "FLUTE_INCLUDE_DIRS ${FLUTE_INCLUDE_DIRS}")
 message(STATUS "FLUTE_LINK_DIRS ${FLUTE_LINK_DIRS}")
 include_directories(${FLUTE_INCLUDE_DIRS})
 
-# Limbo for parsers 
+# Minimal Limbo solver subset used by macro legalization.
 set(LIMBO_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/Limbo)
 message(STATUS "LIMBO_SOURCE_DIR ${LIMBO_SOURCE_DIR}")
 set(LIMBO_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR}/thirdparty/Limbo)
@@ -122,9 +128,10 @@ if (CUDA_FOUND)
       # arch 8.6 removed for compatability with 3090
       # list(APPEND CMAKE_CUDA_ARCHITECTURES 8.6)
     endif(${CUDA_VERSION_MAJOR} VERSION_GREATER "10")
-    set(CMAKE_CUDA_ARCHITECTURES ${DREAMPLACE_CUDA_ARCHITECTURES})
+    if(DREAMPLACE_CUDA_ARCHITECTURES)
+      set(CMAKE_CUDA_ARCHITECTURES ${DREAMPLACE_CUDA_ARCHITECTURES})
+    endif()
   endif(NOT CMAKE_CUDA_ARCHITECTURES)
-  message(STATUS "DreamPlace CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
 
   # for cuda_add_library
   cuda_select_nvcc_arch_flags(CUDA_ARCH_FLAGS ${CMAKE_CUDA_ARCHITECTURES})
@@ -136,13 +143,90 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/dreamplace/configure.py.in ${CMAKE_CU
 
 add_subdirectory(thirdparty)
 add_subdirectory(dreamplace)
-# unittest/ and test/ are disabled: their install rules copy upstream test
-# scripts into the wheel platlib as top-level `unittest`/`test` namespace
-# packages, which shadow the Python stdlib modules of the same names under
-# scikit-build-core's editable install finder (breaks pytest and any
-# `import unittest` in the environment).
-#add_subdirectory(unittest)
+# tests/ and test/ are disabled by default: tests/ installs its scripts under the
+# top-level `tests` namespace (the old `unittest/...` destinations were renamed so
+# the wheel no longer ships a top-level `unittest` package that shadowed the
+# stdlib module under scikit-build-core's editable install finder), and test/ only
+# carries benchmark data. Uncomment when building the C++ test targets as well.
+#add_subdirectory(tests)
 add_subdirectory(benchmarks)
 #add_subdirectory(test)
 
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/dreamplace/configure.py DESTINATION dreamplace)
+
+# Build Xplace independently: its Torch/Flute target names overlap DreamPlace's.
+# Both projects use the wheel interpreter and Torch, never source-tree binaries.
+include(ExternalProject)
+set(XPLACE_RUNTIME_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/xplace")
+if(TORCH_ENABLE_CUDA)
+  set(XPLACE_BUILD_VARIANT cuda)
+else()
+  set(XPLACE_BUILD_VARIANT cpu)
+endif()
+set(XPLACE_NATIVE_DIR "${CMAKE_CURRENT_BINARY_DIR}/xplace-native")
+set(XPLACE_BUILD_JOBS 4)
+if(DEFINED ENV{CMAKE_BUILD_PARALLEL_LEVEL})
+  set(XPLACE_BUILD_JOBS "$ENV{CMAKE_BUILD_PARALLEL_LEVEL}")
+endif()
+set(XPLACE_CMAKE_ARGS
+  -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
+  -DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}
+  -DPYTHON_EXECUTABLE=${PYTHON_EXECUTABLE}
+  -DPython_EXECUTABLE=${PYTHON_EXECUTABLE}
+  -DPython3_EXECUTABLE=${PYTHON_EXECUTABLE}
+  -DPYBIND11_FINDPYTHON=ON
+  -DCMAKE_CXX_ABI=${CMAKE_CXX_ABI}
+  -DXPLACE_ENABLE_CUDA=${TORCH_ENABLE_CUDA}
+  -DXPLACE_LIB_DIR=${XPLACE_NATIVE_DIR}
+)
+if(CMAKE_C_COMPILER)
+  list(APPEND XPLACE_CMAKE_ARGS -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER})
+endif()
+if(TORCH_ENABLE_CUDA)
+  list(APPEND XPLACE_CMAKE_ARGS -DCMAKE_CUDA_COMPILER=${CUDA_NVCC_EXECUTABLE})
+  if(CMAKE_CUDA_ARCHITECTURES)
+    string(REPLACE "." "" XPLACE_CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+    string(REPLACE ";" "|" XPLACE_CUDA_ARCHITECTURES "${XPLACE_CUDA_ARCHITECTURES}")
+    list(APPEND XPLACE_CMAKE_ARGS -DCMAKE_CUDA_ARCHITECTURES=${XPLACE_CUDA_ARCHITECTURES})
+  endif()
+endif()
+ExternalProject_Add(xplace_gpugr
+  SOURCE_DIR "${XPLACE_RUNTIME_ROOT}"
+  BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/xplace-build-${XPLACE_BUILD_VARIANT}"
+  DOWNLOAD_COMMAND ""
+  UPDATE_COMMAND ""
+  CMAKE_ARGS ${XPLACE_CMAKE_ARGS}
+  LIST_SEPARATOR "|"
+  BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --parallel ${XPLACE_BUILD_JOBS}
+  INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR>
+  BUILD_ALWAYS TRUE
+)
+install(
+  FILES "${XPLACE_RUNTIME_ROOT}/cpp_to_py/__init__.py"
+  DESTINATION thirdparty/xplace/cpp_to_py
+)
+install(
+  DIRECTORY "${XPLACE_NATIVE_DIR}/"
+  DESTINATION thirdparty/xplace/cpp_to_py/cpybin
+  FILES_MATCHING PATTERN "*.so"
+)
+install(
+  FILES
+    "${XPLACE_RUNTIME_ROOT}/src/core/flute.py"
+    "${XPLACE_RUNTIME_ROOT}/src/core/route_force.py"
+    "${XPLACE_RUNTIME_ROOT}/src/core/torch_dct.py"
+    "${XPLACE_RUNTIME_ROOT}/src/core/dct2_fft2.py"
+  DESTINATION thirdparty/xplace/src/core
+)
+install(
+  FILES
+    "${XPLACE_RUNTIME_ROOT}/utils/io_parser.py"
+    "${XPLACE_RUNTIME_ROOT}/utils/logger.py"
+  DESTINATION thirdparty/xplace/utils
+)
+install(
+  FILES
+    "${XPLACE_RUNTIME_ROOT}/thirdparty/flute/POWV9.dat"
+    "${XPLACE_RUNTIME_ROOT}/thirdparty/flute/POST9.dat"
+  DESTINATION thirdparty/xplace/thirdparty/flute
+)

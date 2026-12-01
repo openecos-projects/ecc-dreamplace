@@ -3891,7 +3891,10 @@ class NonLinearPlace(BasicPlace.BasicPlace):
         @param placedb placement database
         """
         from dreamplace.replay_capture import capture as capture_replay, due as replay_sample_due
+        from dreamplace.replay_capture import initialize as initialize_replay
 
+        if not hasattr(params, "_replay_capture"):
+            initialize_replay(params)
         capture_replay(params, placedb, self.pos[0], "initial_working_state")
         self._validate_sizing_mode(params)
         self._write_backend_capability_artifact(params, placedb)

@@ -154,6 +154,7 @@ class EccdbPlaceIOBackend:
         PlaceSession = importlib.import_module(type(database).__module__).PlaceSession
 
         self.database = database
+        self.module = self.database
         timing = bool(getattr(params, "with_sta", False))
         hold = bool(getattr(params, "timing_hold_enabled", False))
         inputs = dict(getattr(params, "design_inputs", {}) or {})
@@ -372,6 +373,9 @@ class PlaceIOFunction:
             and int(summary.get("accepted_count", 0) or 0) == len(node_ids)
         ):
             PlaceIOFunction._promote(raw_db, supports_apply_sizing=True)
+            from dreamplace.replay_capture import capture_native_backend
+
+            capture_native_backend(raw_db, "sizing_committed", summary)
         return summary
 
     @staticmethod
@@ -403,6 +407,10 @@ class PlaceIOFunction:
 
     @staticmethod
     def refresh(raw_db, *, refresh_mode="full_rebuild", rebuild_mode="full_rebuild"):
+        from dreamplace.replay_capture import capture_native_backend
+
         from .refresh import refresh
 
-        return refresh(raw_db, refresh_mode, rebuild_mode)
+        result = refresh(raw_db, refresh_mode, rebuild_mode)
+        capture_native_backend(raw_db, "topology_refresh_complete")
+        return result

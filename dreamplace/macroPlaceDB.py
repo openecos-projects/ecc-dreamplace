@@ -6000,6 +6000,7 @@ row height = %g, site width = %g
         )
 
         # add halo around macros
+        params._replay_macro_halo_restored = False
         if params.macro_halo_x > 0 and params.macro_halo_y >= 0:
             # increase macro sizes
             self.node_size_x[self.movable_macro_idx] += 2 * params.macro_halo_x
@@ -6273,10 +6274,12 @@ row height = %g, site width = %g
         # turn a fixed coordinate such as 63872 into 63871 after truncation.
         node_x = np.rint(node_x).astype(np.int64)
         node_y = np.rint(node_y).astype(np.int64)
+        sizing_mode = getattr(params, "placement_sizing_mode", "place_only")
+        engine = getattr(params, "place_io_engine", "ieda")
         sizing_result = None
-        if getattr(params, "placement_sizing_mode", "place_only") != "place_only":
+        if sizing_mode != "place_only":
             sizing_result = self.write_sizing_back()
-            if getattr(params, "place_io_engine", "ieda") == "ecc" and (
+            if engine == "ecc" and (
                 not isinstance(sizing_result, dict)
                 or not sizing_result.get("ok")
                 or int(sizing_result.get("accepted_count", 0))
@@ -6289,20 +6292,28 @@ row height = %g, site width = %g
         self.write_placement_back(
             node_x,
             node_y,
-            refresh_parasitics=(
-                getattr(params, "placement_sizing_mode", "place_only") != "size_only"
-            ),
+            refresh_parasitics=(sizing_mode != "size_only"),
         )
-        if (
-            getattr(params, "place_io_engine", "ieda") == "ecc"
+        recorder = getattr(params, "_replay_capture", None)
+        will_refresh = (
+            engine == "ecc"
             and getattr(self.rawdb, "timing_enabled", False)
             and isinstance(sizing_result, dict)
             and bool(sizing_result.get("ok"))
             and int(sizing_result.get("accepted_count", 0) or 0) > 0
-        ):
+        )
+        # After OpenROAD sizing the local PyDB may still have old masters.
+        # The runner captures terminal geometry by reloading the saved design.
+        if will_refresh:
+            # Refresh captures committed native DBU geometry. The current pydb
+            # still has the old masters until refresh rebuilds it.
             self.refresh_from_ecc_backend(
                 refresh_mode="full_rebuild",
                 rebuild_mode="full_rebuild",
+            )
+        elif recorder is not None and (engine != "openroad" or sizing_mode == "place_only"):
+            recorder.sample(
+                params, self, np.concatenate((self.node_x, self.node_y)), "native_writeback", committed=True
             )
         # update raw database
         # place_io.PlaceIOFunction.apply(self.rawdb, node_x, node_y)

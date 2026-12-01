@@ -7,6 +7,13 @@ from dreamplace.macroPlaceDB import MacroPlaceDB
 from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable
 
 
+TIMING_ARC_TABLES = (
+    "flat_inst_arcs_by_level",
+    "endpoints_constraint_arcs",
+    "endpoints_timing_check_arcs",
+)
+
+
 @pytest.fixture
 def native_table():
     geometry = SimpleNamespace(
@@ -134,7 +141,31 @@ def native_table():
             values.setflags(write=False)
             setattr(columns, name, values)
 
+    for name in TIMING_ARC_TABLES:
+        rows = np.array([[0, 1, 2, 3, 4, 5, 6, 7]], dtype=np.int32)
+        rows.setflags(write=False)
+        setattr(timing, name, rows)
+
     return ColumnarPlaceTable(geometry, timing, backend=None)
+
+
+@pytest.mark.parametrize("name", TIMING_ARC_TABLES)
+def test_placedb_owns_writable_timing_arc_rows(native_table, name):
+    params = SimpleNamespace(place_io_engine="eccdb", with_sta=True, max_net_weight="inf")
+    placedb = MacroPlaceDB(None)
+    placedb.dtype = np.float32
+    source = getattr(native_table, name)
+    original = source.copy()
+    assert not source.flags.writeable
+
+    placedb.initialize_from_rawdb(native_table, params)
+
+    rows = getattr(placedb, name)
+    np.testing.assert_array_equal(rows, original)
+    rows[0, -1] = 42
+    assert rows.flags.writeable
+    assert rows[0, -1] == 42
+    np.testing.assert_array_equal(source, original)
 
 
 def test_placedb_owns_mutable_columns_from_read_only_native_table(native_table, monkeypatch):

@@ -4732,8 +4732,11 @@ class MacroPlaceDB(object):
             self.clk_pin_ftran = array(pydb.clk_pin_ftran, dtype=self.dtype)
             self.clk_pin_names = array(
                 pydb.clk_pin_names, dtype=np.bytes_)
-            self.flat_inst_arcs_by_level = array(
-                getattr(pydb, "flat_inst_arcs_by_level", []), dtype=np.int32)
+            # Runtime sizing (sync_timing_arc_lut_rows) mutates arc rows in place.
+            # Own writable copies so CPU torch.from_numpy cannot write into
+            # read-only, cached C++ PlaceSession buffers.
+            self.flat_inst_arcs_by_level = np.array(
+                getattr(pydb, "flat_inst_arcs_by_level", []), dtype=np.int32, copy=True)
             self.flat_inst_arcs_by_level_start = array(
                 getattr(pydb, "flat_inst_arcs_by_level_start", []), dtype=np.int32)
             self.flat_pin_to_graph = array(
@@ -4851,9 +4854,10 @@ class MacroPlaceDB(object):
             self.inst_flat_arcs_start = array(
                 pydb.inst_flat_arcs_start, dtype=np.int32)
             self.inst_flat_arcs = array(pydb.inst_flat_arcs, dtype=np.int32)
-            self.endpoints_constraint_arcs = array(pydb.endpoints_constraint_arcs, dtype=np.int32)
-            self.endpoints_timing_check_arcs = array(
-                getattr(pydb, "endpoints_timing_check_arcs", []), dtype=np.int32)
+            self.endpoints_constraint_arcs = np.array(
+                pydb.endpoints_constraint_arcs, dtype=np.int32, copy=True)
+            self.endpoints_timing_check_arcs = np.array(
+                getattr(pydb, "endpoints_timing_check_arcs", []), dtype=np.int32, copy=True)
 
             if self._supports_diff_optimizer_metadata():
                 self._initialize_diff_optimizer_metadata_from_pydb(pydb, params)

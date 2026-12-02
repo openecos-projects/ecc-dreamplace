@@ -73,16 +73,21 @@ def _as_int64_1d(values, name):
 def write_def(database, filename):
     path = Path(filename)
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.suffix != ".gz":
+    if path.suffix.lower() != ".gz":
         database.write_def(str(path))
         return True
     with TemporaryDirectory(dir=path.parent) as scratch:
-        plain = Path(scratch) / path.stem
-        compressed = Path(scratch) / path.name
-        database.write_def(str(plain))
-        with plain.open("rb") as source, gzip.open(compressed, "wb") as target:
-            shutil.copyfileobj(source, target)
-        compressed.replace(path)
+        staged = Path(scratch) / path.name
+        if getattr(
+            importlib.import_module(type(database).__module__), "NATIVE_DEF_GZIP", False
+        ):
+            database.write_def(str(staged))
+        else:
+            plain = Path(scratch) / path.stem
+            database.write_def(str(plain))
+            with plain.open("rb") as source, gzip.open(staged, "wb") as target:
+                shutil.copyfileobj(source, target)
+        staged.replace(path)
     return True
 
 

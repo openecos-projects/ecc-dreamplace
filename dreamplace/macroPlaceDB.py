@@ -3864,6 +3864,17 @@ class MacroPlaceDB(object):
         #        assert self.pin2node_map[self.node2pin_map[node_id][j]] == node_id
 
     @property
+    def pin_name2id_map(self):
+        if self._pin_name2id_map_source is not None:
+            self.pin_name2id_map = getattr(self._pin_name2id_map_source, "pin_name2id_map", {})
+        return self._pin_name2id_map
+
+    @pin_name2id_map.setter
+    def pin_name2id_map(self, mapping):
+        self._pin_name2id_map = mapping
+        self._pin_name2id_map_source = None
+
+    @property
     def num_movable_nodes(self):
         """
         @return number of movable nodes 
@@ -4580,10 +4591,13 @@ class MacroPlaceDB(object):
             pydb,
             include_m2_pg_rail_geometry=self.m2_pa_refine_flag,
         )
-        self.node_name2id_map = {
-            self._decode_name(name): node_id
-            for name, node_id in pydb.node_name2id_map.items()
-        }
+        node_map = pydb.node_name2id_map
+        if columnar and all(type(name) is str for name in node_map):
+            self.node_name2id_map = dict(node_map)
+        else:
+            self.node_name2id_map = {
+                self._decode_name(name): node_id for name, node_id in node_map.items()
+            }
         self.node_names = array(pydb.node_names, dtype=np.bytes_)
         # If the placer directly takes a global placement solution,
         # the cell positions may still be floating point numbers.
@@ -4612,13 +4626,18 @@ class MacroPlaceDB(object):
         self.pin_offset_y = np.array(pydb.pin_offset_y, dtype=self.dtype, copy=True)
         self.pin_names = array(pydb.pin_names, dtype=np.bytes_)
         self.net_name2id_map = dict(pydb.net_name2id_map)
-        self.pin_name2id_map = getattr(pydb, "pin_name2id_map", {})
+        if columnar:
+            self._pin_name2id_map = None
+            self._pin_name2id_map_source = pydb
+        else:
+            self.pin_name2id_map = getattr(pydb, "pin_name2id_map", {})
         self.net_names = array(pydb.net_names, dtype=np.bytes_)
         self.clock_net_names = tuple(
             name.decode("utf-8") if isinstance(name, bytes) else str(name)
             for name in getattr(pydb, "clock_net_names", [])
         )
-        self.net2pin_map = pydb.net2pin_map if columnar else list(pydb.net2pin_map)
+        if not columnar:
+            self.net2pin_map = list(pydb.net2pin_map)
         self.flat_net2pin_map = array(pydb.flat_net2pin_map, dtype=np.int32)
         self.flat_net2pin_start_map = array(
             pydb.flat_net2pin_start_map, dtype=np.int32)
@@ -4632,7 +4651,8 @@ class MacroPlaceDB(object):
         self.net_criticality_deltas = np.array(
             getattr(pydb, "net_criticality_deltas", [0.0] * len(self.net_names)),
             dtype=self.dtype, copy=True)
-        self.node2pin_map = pydb.node2pin_map if columnar else list(pydb.node2pin_map)
+        if not columnar:
+            self.node2pin_map = list(pydb.node2pin_map)
         self.flat_node2pin_map = array(
             pydb.flat_node2pin_map, dtype=np.int32)
         self.flat_node2pin_start_map = array(
@@ -4704,11 +4724,20 @@ class MacroPlaceDB(object):
                 (self.num_routing_grids_x, self.num_routing_grids_y),
                 dtype=self.dtype)
 
-        for pin_map in (self.node2pin_map, self.net2pin_map):
-            for i, pins in enumerate(pin_map):
-                pin_map[i] = np.array(pins, dtype=np.int32, copy=True)
+        if columnar:
+            from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable
 
-        if not columnar:
+            # sort() rewrites pin IDs in these rows. Give each map its own backing.
+            self.node2pin_map = ColumnarPlaceTable._csr_rows(
+                self.flat_node2pin_map.copy(), self.flat_node2pin_start_map
+            )
+            self.net2pin_map = ColumnarPlaceTable._csr_rows(
+                self.flat_net2pin_map.copy(), self.flat_net2pin_start_map
+            )
+        else:
+            for pin_map in (self.node2pin_map, self.net2pin_map):
+                for i, pins in enumerate(pin_map):
+                    pin_map[i] = np.array(pins, dtype=np.int32, copy=True)
             self.node2pin_map = np.array(self.node2pin_map, dtype=object)
             self.net2pin_map = np.array(self.net2pin_map, dtype=object)
 

@@ -266,8 +266,10 @@ def capture_native_backend(raw_db, phase, metrics=None):
         return
     try:
         stamp = time.monotonic_ns()
-        module = raw_db.module
-        api = getattr(module, "ecc", module)
+        target = getattr(raw_db, "database", None)
+        if target is None:
+            target = raw_db.module
+        api = getattr(target, "ecc", target)
         geometry = api.replay_geometry().strip()
         if not isinstance(json.loads(geometry, parse_constant=_reject_json_constant,
                                      parse_float=_parse_json_float), dict):

@@ -6,7 +6,6 @@ import pytest
 from dreamplace.macroPlaceDB import MacroPlaceDB
 from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable
 
-
 TIMING_ARC_TABLES = (
     "flat_inst_arcs_by_level",
     "endpoints_constraint_arcs",
@@ -147,6 +146,123 @@ def native_table():
         setattr(timing, name, rows)
 
     return ColumnarPlaceTable(geometry, timing, backend=None)
+
+
+def test_columnar_name_maps_are_lazy_and_cached(native_table):
+    expected = {
+        "node_name2id_map": {"std": 0, "macro": 1},
+        "pin_name2id_map": {"std/A": 0, "macro/A": 1, "std/B": 2},
+        "net_name2id_map": {"clk": 0, "data": 1},
+    }
+    for name, mapping in expected.items():
+        assert name not in vars(native_table)
+        cached = getattr(native_table, name)
+        assert cached == mapping
+        assert getattr(native_table, name) is cached
+
+
+@pytest.mark.parametrize(
+    "name, expected",
+    [
+        ("node2pin_map", [[0, 2], [1]]),
+        ("net2pin_map", [[0, 1], [2]]),
+    ],
+)
+def test_columnar_rows_are_cached_and_read_only(native_table, name, expected):
+    rows = getattr(native_table, name)
+
+    assert getattr(native_table, name) is rows
+    assert not rows.flags.writeable
+    assert all(not row.flags.writeable for row in rows)
+    assert [row.tolist() for row in rows] == expected
+
+
+@pytest.mark.parametrize("region_count", [0, 1, 2])
+def test_columnar_regions_are_cached_immutable_and_have_sequence_truthiness(region_count):
+    boxes = np.array([[6, 8, 26, 28], [28, 30, 34, 36]])[:region_count]
+    boxes.setflags(write=False)
+    geometry = SimpleNamespace(
+        flat_region_boxes=boxes, flat_region_boxes_start=np.arange(region_count + 1),
+    )
+    table = ColumnarPlaceTable(geometry, timing=None, backend=None)
+
+    regions = table.regions
+
+    assert table.regions is regions
+    assert isinstance(regions, tuple)
+    assert bool(regions) is bool(region_count)
+    assert all(not region.flags.writeable for region in regions)
+    assert [region.tolist() for region in regions] == [[box] for box in boxes.tolist()]
+
+
+def test_placedb_defers_pin_names_and_owns_pin_rows(native_table):
+    params = SimpleNamespace(place_io_engine="eccdb", with_sta=False, max_net_weight="inf")
+    placedb = MacroPlaceDB(None)
+    placedb.dtype = np.float32
+    assert placedb.pin_name2id_map == {}
+
+    placedb.initialize_from_rawdb(native_table, params)
+
+    assert "pin_name2id_map" not in vars(native_table)
+    assert placedb.node_name2id_map == native_table.node_name2id_map
+    assert placedb.node_name2id_map is not native_table.node_name2id_map
+    snapshots = {}
+    for name in ("node2pin_map", "net2pin_map"):
+        assert name not in vars(native_table)
+        native_rows = getattr(native_table, name)
+        native_flat = getattr(native_table, f"flat_{name}")
+        placedb_rows = getattr(placedb, name)
+        placedb_flat = getattr(placedb, f"flat_{name}")
+        snapshots[name] = (native_rows, [row.tolist() for row in native_rows], native_flat.copy())
+        assert placedb_rows.flags.writeable
+        for row, native_row in zip(placedb_rows, native_rows, strict=True):
+            np.testing.assert_array_equal(row, native_row)
+            assert row.ndim == 1
+            assert row.dtype == np.int32
+            assert row.flags.writeable
+            assert row.base is placedb_rows[0].base
+            assert not np.shares_memory(row, native_flat)
+            assert not np.shares_memory(row, placedb_flat)
+
+    placedb.sort()
+
+    assert [row.tolist() for row in placedb.node2pin_map] == [[1, 0], [2]]
+    assert [row.tolist() for row in placedb.net2pin_map] == [[0], [1, 2]]
+    assert native_table.net_name2id_map == {"clk": 0, "data": 1}
+    for name, (native_rows, original_rows, original_flat) in snapshots.items():
+        assert getattr(native_table, name) is native_rows
+        assert [row.tolist() for row in native_rows] == original_rows
+        np.testing.assert_array_equal(getattr(native_table, f"flat_{name}"), original_flat)
+        np.testing.assert_array_equal(getattr(placedb, f"flat_{name}"), original_flat)
+
+    assert "pin_name2id_map" not in vars(native_table)
+    pin_map = placedb.pin_name2id_map
+    assert pin_map == {"std/A": 0, "macro/A": 1, "std/B": 2}
+    assert placedb.pin_name2id_map is native_table.pin_name2id_map is pin_map
+
+
+def test_placedb_decodes_mixed_columnar_node_names(native_table):
+    native_table.geometry.node_names = ["std", b"macro"]
+    params = SimpleNamespace(place_io_engine="eccdb", with_sta=False, max_net_weight="inf")
+    placedb = MacroPlaceDB(None)
+    placedb.dtype = np.float32
+
+    placedb.initialize_from_rawdb(native_table, params)
+
+    assert placedb.node_name2id_map == {"std": 0, "macro": 1}
+
+
+def test_placedb_pin_name_map_assignment_overrides_deferred_lookup(native_table):
+    params = SimpleNamespace(place_io_engine="eccdb", with_sta=False, max_net_weight="inf")
+    placedb = MacroPlaceDB(None)
+    placedb.dtype = np.float32
+    placedb.initialize_from_rawdb(native_table, params)
+
+    replacement = {"other/A": 0}
+    placedb.pin_name2id_map = replacement
+
+    assert placedb.pin_name2id_map is replacement
+    assert "pin_name2id_map" not in vars(native_table)
 
 
 @pytest.mark.parametrize("name", TIMING_ARC_TABLES)

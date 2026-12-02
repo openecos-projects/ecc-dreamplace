@@ -193,8 +193,9 @@ class ReplayCaptureTest(unittest.TestCase):
                     replace_file(source, target)
 
                 recorder, params, db = self.make_placement(tmp)
-                raw = Mock()
-                raw.module.ecc.replay_geometry.return_value = "{}"
+                raw = SimpleNamespace(module=SimpleNamespace(
+                    ecc=SimpleNamespace(replay_geometry=Mock(return_value="{}")),
+                ))
                 with (
                     patch("dreamplace.replay_capture.os.replace", side_effect=fail_frame_replace) as replace,
                     self.assertLogs(level="ERROR"),

@@ -1,3 +1,5 @@
+import gzip
+import os
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -11,6 +13,7 @@ from dreamplace.macroPlaceDB import MacroPlaceDB
 from dreamplace.NonLinearPlace import NonLinearPlace
 from dreamplace.ops.buffer_insertion.buffering_state_builder import _metadata
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
+from dreamplace.ops.placeio_eccdb import place_io
 from dreamplace.ops.placeio_eccdb.place_io import (
     ColumnarPlaceTable,
     EccdbPlaceIOBackend,
@@ -21,6 +24,173 @@ from dreamplace.ops.placeio_eccdb.timing_generation import TimingGenerationLease
 
 class Database:
     pass
+
+
+def test_write_def_delegates_plain_def_directly(monkeypatch, tmp_path):
+    path = tmp_path / "out.def"
+    database = Database()
+    database.write_def = Mock()
+    create_scratch = Mock()
+    gzip_open = Mock()
+    monkeypatch.setattr(place_io, "TemporaryDirectory", create_scratch)
+    monkeypatch.setattr(place_io.gzip, "open", gzip_open)
+
+    assert place_io.write_def(database, path) is True
+
+    database.write_def.assert_called_once_with(str(path))
+    create_scratch.assert_not_called()
+    gzip_open.assert_not_called()
+
+
+@pytest.mark.parametrize("filename", ["out.def.gz", "out.def.GZ"])
+def test_write_def_native_gzip_replaces_regular_file(monkeypatch, tmp_path, filename):
+    path = tmp_path / filename
+    previous = gzip.compress(b"previous DEF\n")
+    path.write_bytes(previous)
+    compressed = gzip.compress(b"VERSION 5.8 ;\nEND DESIGN\n")
+    database = Database()
+    database.write_def = Mock(side_effect=lambda output: Path(output).write_bytes(compressed))
+    gzip_open = Mock()
+    replace_file = Mock(wraps=Path.replace)
+
+    def replace_compressed(source, destination):
+        assert destination.read_bytes() == previous
+        assert source.read_bytes() == compressed
+        return replace_file(source, destination)
+
+    monkeypatch.setattr(sys.modules[__name__], "NATIVE_DEF_GZIP", True, raising=False)
+    monkeypatch.setattr(place_io.gzip, "open", gzip_open)
+    monkeypatch.setattr(Path, "replace", replace_compressed)
+
+    assert place_io.write_def(database, path) is True
+
+    database.write_def.assert_called_once()
+    staged = Path(database.write_def.call_args.args[0])
+    assert staged.name == path.name
+    assert staged.parent.parent == path.parent
+    replace_file.assert_called_once_with(staged, path)
+    gzip_open.assert_not_called()
+    assert path.read_bytes() == compressed
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("filename", ["out.def.gz", "out.def.GZ"])
+def test_write_def_native_gzip_replaces_symlink(monkeypatch, tmp_path, filename):
+    path = tmp_path / filename
+    target = tmp_path / "target.def.gz"
+    previous = gzip.compress(b"previous DEF\n")
+    target.write_bytes(previous)
+    path.symlink_to(target.name)
+    contents = b"VERSION 5.8 ;\nEND DESIGN\n"
+    compressed = gzip.compress(contents)
+    database = Database()
+    database.write_def = Mock(side_effect=lambda output: Path(output).write_bytes(compressed))
+    gzip_open = Mock()
+    monkeypatch.setattr(sys.modules[__name__], "NATIVE_DEF_GZIP", True, raising=False)
+    monkeypatch.setattr(place_io.gzip, "open", gzip_open)
+
+    assert place_io.write_def(database, path) is True
+
+    database.write_def.assert_called_once()
+    staged = Path(database.write_def.call_args.args[0])
+    assert staged.name == path.name
+    assert staged.parent.parent == path.parent
+    gzip_open.assert_not_called()
+    assert not path.is_symlink()
+    assert path.is_file()
+    assert gzip.decompress(path.read_bytes()) == contents
+    assert target.read_bytes() == previous
+    assert set(tmp_path.iterdir()) == {path, target}
+
+
+def test_write_def_native_gzip_replaces_fifo(monkeypatch, tmp_path):
+    path = tmp_path / "out.def.gz"
+    os.mkfifo(path)
+    compressed = gzip.compress(b"VERSION 5.8 ;\nEND DESIGN\n")
+    database = Database()
+    replace_file = Path.replace
+
+    def write_staged(output):
+        staged = Path(output)
+        # Fail before attempting a write that would block on the FIFO.
+        assert staged != path
+        staged.write_bytes(compressed)
+
+    def replace_fifo(source, destination):
+        assert destination == path
+        assert destination.is_fifo()
+        return replace_file(source, destination)
+
+    database.write_def = Mock(side_effect=write_staged)
+    monkeypatch.setattr(sys.modules[__name__], "NATIVE_DEF_GZIP", True, raising=False)
+    monkeypatch.setattr(Path, "replace", replace_fifo)
+
+    assert place_io.write_def(database, path) is True
+
+    assert path.is_file()
+    assert path.read_bytes() == compressed
+    assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("filename", ["out.def.gz", "out.def.GZ"])
+def test_write_def_native_gzip_failure_preserves_symlink(monkeypatch, tmp_path, filename):
+    path = tmp_path / filename
+    target = tmp_path / "target.def.gz"
+    previous = gzip.compress(b"previous DEF\n")
+    target.write_bytes(previous)
+    path.symlink_to(target.name)
+    database = Database()
+
+    def fail_write(output):
+        Path(output).write_bytes(b"partial output")
+        raise RuntimeError("native DEF write failed")
+
+    database.write_def = Mock(side_effect=fail_write)
+    monkeypatch.setattr(sys.modules[__name__], "NATIVE_DEF_GZIP", True, raising=False)
+
+    with pytest.raises(RuntimeError, match="native DEF write failed"):
+        place_io.write_def(database, path)
+
+    assert path.is_symlink()
+    assert path.readlink() == Path(target.name)
+    assert target.read_bytes() == previous
+    assert set(tmp_path.iterdir()) == {path, target}
+
+
+@pytest.mark.parametrize("filename", ["out.def.gz", "out.def.GZ"])
+@pytest.mark.parametrize("native_def_gzip", [None, False], ids=["missing", "disabled"])
+def test_write_def_gzip_fallback_replaces_destination(
+    monkeypatch, tmp_path, filename, native_def_gzip
+):
+    if native_def_gzip is None:
+        monkeypatch.delattr(sys.modules[__name__], "NATIVE_DEF_GZIP", raising=False)
+    else:
+        monkeypatch.setattr(sys.modules[__name__], "NATIVE_DEF_GZIP", False, raising=False)
+
+    path = tmp_path / filename
+    previous = gzip.compress(b"previous DEF\n")
+    path.write_bytes(previous)
+    contents = b"VERSION 5.8 ;\nEND DESIGN\n"
+    database = Database()
+    database.write_def = Mock(side_effect=lambda output: Path(output).write_bytes(contents))
+    replace_file = Mock(wraps=Path.replace)
+
+    def replace_compressed(source, destination):
+        assert destination.read_bytes() == previous
+        assert gzip.decompress(source.read_bytes()) == contents
+        return replace_file(source, destination)
+
+    monkeypatch.setattr(Path, "replace", replace_compressed)
+
+    assert place_io.write_def(database, path) is True
+
+    database.write_def.assert_called_once()
+    plain = Path(database.write_def.call_args.args[0])
+    assert plain.name == "out.def"
+    assert plain.parent.parent == path.parent
+    replace_file.assert_called_once_with(plain.with_name(path.name), path)
+    assert gzip.decompress(path.read_bytes()) == contents
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize(

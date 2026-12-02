@@ -2,7 +2,9 @@ import gzip
 import importlib
 import json
 import shutil
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, field, replace
+from functools import cached_property
+from itertools import chain, compress
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -10,7 +12,62 @@ import numpy as np
 
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
 from dreamplace.ops.placeio_eccdb.export_options import PyDbExportOptions
+
 from .backend_caps import DEFAULT_BACKEND_CAPS
+
+_SIZING_CHUNK_SIZE = 65536
+
+
+def _validate_ndarray_1d(values, name):
+    if np.ma.isMaskedArray(values) and np.ma.is_masked(values):
+        raise ValueError(f"{name} must not contain masked values")
+    if isinstance(values, np.ndarray) and values.ndim != 1:
+        raise ValueError(f"{name} must be 1D")
+
+
+def _as_int64_1d(values, name):
+    _validate_ndarray_1d(values, name)
+    raw = np.asarray(values)
+    if raw.ndim != 1:
+        raise ValueError(f"{name} must be 1D")
+    kind = raw.dtype.kind
+    non_real = f"{name} must contain real numeric values"
+    if kind not in "iufbSUTO":
+        raise TypeError(non_real)
+
+    int64 = np.iinfo(np.int64)
+    out_of_range = f"{name} contains out-of-range int64 values"
+    if kind in "SUTO" or (kind == "f" and not isinstance(values, np.ndarray)):
+        converted = []
+        # NumPy can promote mixed inputs to strings or round large integers to floats.
+        for value in values:
+            if isinstance(value, complex) or (
+                isinstance(value, (np.generic, np.ndarray))
+                and (value.ndim != 0 or value.dtype.kind not in "iufbSUT")
+            ):
+                raise TypeError(non_real)
+            if isinstance(value, np.ndarray):
+                value = value[()]
+            if value is np.ma.masked:
+                raise ValueError(f"{name} must not contain masked values")
+            if isinstance(value, (float, np.floating)) and not np.isfinite(value):
+                raise ValueError(f"{name} must contain finite values")
+            integer = int(value)
+            if not int64.min <= integer <= int64.max:
+                raise ValueError(out_of_range)
+            converted.append(integer)
+        return np.array(converted, dtype=np.int64)
+    if kind == "u":
+        if raw.size and int(raw.max()) > int64.max:
+            raise ValueError(out_of_range)
+    elif kind == "f":
+        # The upper bound is exclusive because INT64_MAX rounds up in float64.
+        float_limit = np.float64(-int64.min)
+        if not np.isfinite(raw).all():
+            raise ValueError(f"{name} must contain finite values")
+        if ((raw < -float_limit) | (raw >= float_limit)).any():
+            raise ValueError(out_of_range)
+    return raw.astype(np.int64, copy=False)
 
 
 def write_def(database, filename):
@@ -57,9 +114,6 @@ class ColumnarPlaceTable:
         self.geometry = geometry
         self.timing = timing
         self.backend = backend
-        for kind in ("node", "pin", "net"):
-            names = getattr(geometry, f"{kind}_names")
-            setattr(self, f"{kind}_name2id_map", {name: i for i, name in enumerate(names)})
 
     def __getattr__(self, name):
         if self.timing is not None and hasattr(self.timing, name):
@@ -73,17 +127,33 @@ class ColumnarPlaceTable:
             rows[i] = values[begin:end]
         return rows
 
-    @property
+    @cached_property
+    def node_name2id_map(self):
+        return {name: i for i, name in enumerate(self.geometry.node_names)}
+
+    @cached_property
+    def pin_name2id_map(self):
+        return {name: i for i, name in enumerate(self.geometry.pin_names)}
+
+    @cached_property
+    def net_name2id_map(self):
+        return {name: i for i, name in enumerate(self.geometry.net_names)}
+
+    @cached_property
     def node2pin_map(self):
-        return self._csr_rows(self.flat_node2pin_map, self.flat_node2pin_start_map)
+        rows = self._csr_rows(self.flat_node2pin_map, self.flat_node2pin_start_map)
+        rows.setflags(write=False)
+        return rows
 
-    @property
+    @cached_property
     def net2pin_map(self):
-        return self._csr_rows(self.flat_net2pin_map, self.flat_net2pin_start_map)
+        rows = self._csr_rows(self.flat_net2pin_map, self.flat_net2pin_start_map)
+        rows.setflags(write=False)
+        return rows
 
-    @property
+    @cached_property
     def regions(self):
-        return list(self._csr_rows(self.flat_region_boxes, self.flat_region_boxes_start))
+        return tuple(self._csr_rows(self.flat_region_boxes, self.flat_region_boxes_start))
 
     @property
     def flat_libcell_info(self):
@@ -147,6 +217,23 @@ class ColumnarPlaceTable:
         }
 
 
+def _occupied_buffer_names(names, name_prefix):
+    byte_prefix = name_prefix.encode("utf-8")
+    for name in names:
+        if isinstance(name, str):
+            if name.startswith(name_prefix):
+                yield name
+        elif isinstance(name, (bytes, bytearray)) and name.startswith(byte_prefix):
+            yield name.decode("utf-8", errors="replace")
+
+
+@dataclass
+class _BufferActionCache:
+    occupied: frozenset[str]
+    libcell_index: dict[str, int]
+    arcs: dict[str, tuple[str, str] | None] = field(default_factory=dict)
+
+
 class EccdbPlaceIOBackend:
     """ECC timing/mutation protocol backed by a live EccDB Database."""
 
@@ -154,7 +241,6 @@ class EccdbPlaceIOBackend:
         PlaceSession = importlib.import_module(type(database).__module__).PlaceSession
 
         self.database = database
-        self.module = self.database
         timing = bool(getattr(params, "with_sta", False))
         hold = bool(getattr(params, "timing_hold_enabled", False))
         inputs = dict(getattr(params, "design_inputs", {}) or {})
@@ -238,6 +324,39 @@ class EccdbPlaceIOBackend:
         self.database.write_macro_tcl(str(filename))
         return True
 
+    @staticmethod
+    def _resolve_buffer_arcs(pydb, missing_masters):
+        ports_by_index = {}
+        pin_starts = pydb.cell_id_2_libpin_id_start
+        pin_names = pydb.flat_lib_pin_names
+        for cell_index in missing_masters.values():
+            start, end = int(pin_starts[cell_index]), int(pin_starts[cell_index + 1])
+            ports_by_index[cell_index] = set(pin_names[start:end])
+
+        arcs_by_index = {cell_index: set() for cell_index in ports_by_index}
+        arc_starts = getattr(pydb, "cell_id_2_arc_id_start", None)
+        source_ports = getattr(pydb, "flat_libarc_source_ports", None)
+        sink_ports = getattr(pydb, "flat_libarc_sink_ports", None)
+        if arc_starts is not None and source_ports is not None and sink_ports is not None:
+            for cell_index, ports in ports_by_index.items():
+                start, end = int(arc_starts[cell_index]), int(arc_starts[cell_index + 1])
+                pairs = zip(source_ports[start:end], sink_ports[start:end], strict=True)
+                arcs_by_index[cell_index].update(
+                    (input_pin, output_pin)
+                    for input_pin, output_pin in pairs
+                    if input_pin in ports and output_pin in ports
+                )
+        else:
+            for input_pin, output_pin, cell_index, *_ in pydb.flat_libarc_info:
+                ports = ports_by_index.get(cell_index)
+                if ports and input_pin in ports and output_pin in ports:
+                    arcs_by_index[cell_index].add((input_pin, output_pin))
+        resolved = {}
+        for master, cell_index in missing_masters.items():
+            pairs = arcs_by_index[cell_index]
+            resolved[master] = next(iter(pairs)) if len(pairs) == 1 else None
+        return resolved
+
     def buffer_actions(self, actions):
         ordered_actions = sorted(
             enumerate(actions), key=lambda pair: pair[1].get("segment_tree_depth", -1)
@@ -245,31 +364,24 @@ class EccdbPlaceIOBackend:
         if not ordered_actions:
             return []
 
-        requested_masters = {
-            action.get("buffer_master_name") for _, action in ordered_actions
-        }
-        libcell_index = {}
-        for cell_index, name in enumerate(self.pydb.flat_libcell_names):
-            if name in requested_masters:
+        pydb = self.pydb
+        name_prefix = "eccdb_buffer_"
+        cache = getattr(pydb, "_buffer_action_cache", None)
+        if cache is None:
+            libcell_index = {}
+            for cell_index, name in enumerate(pydb.flat_libcell_names):
                 libcell_index.setdefault(name, cell_index)
-
-        ports_by_index = {}
-        for cell_index in libcell_index.values():
-            port_start = int(self.pydb.cell_id_2_libpin_id_start[cell_index])
-            port_end = int(self.pydb.cell_id_2_libpin_id_start[cell_index + 1])
-            ports_by_index[cell_index] = set(
-                self.pydb.flat_lib_pin_names[port_start:port_end]
+            cache = _BufferActionCache(
+                occupied=frozenset(
+                    _occupied_buffer_names(chain(pydb.node_names, pydb.net_names), name_prefix)
+                ),
+                libcell_index=libcell_index,
             )
-
-        arcs_by_index = {cell_index: set() for cell_index in ports_by_index}
-        if arcs_by_index:
-            for input_pin, output_pin, cell_index, *_ in self.pydb.flat_libarc_info:
-                ports = ports_by_index.get(cell_index)
-                if ports and input_pin in ports and output_pin in ports:
-                    arcs_by_index[cell_index].add((input_pin, output_pin))
+            pydb._buffer_action_cache = cache
 
         rows = []
-        occupied = set(self.pydb.node_names) | set(self.pydb.net_names)
+        occupied = cache.occupied
+        arcs = cache.arcs
         ancestry = {}
         next_name = 0
         for index, action in ordered_actions:
@@ -278,23 +390,36 @@ class EccdbPlaceIOBackend:
             sink_pins = list(action.get("downstream_pin_names") or [action["load_pin_name"]])
             net = action["net_name"]
             master = action["buffer_master_name"]
-            cell_index = libcell_index.get(master)
-            if cell_index is None:
+            if master not in cache.libcell_index:
                 raise ValueError(f"{master!r} is not in list")
-            arcs = arcs_by_index[cell_index]
-            if len(arcs) != 1:
+            if master not in arcs:
+                requested_masters = (
+                    row.get("buffer_master_name")
+                    for _, row in ordered_actions
+                    if row.get("action_kind") == "buffer_insert"
+                )
+                missing_masters = {
+                    name: cache.libcell_index[name]
+                    for name in requested_masters
+                    if isinstance(name, str) and name in cache.libcell_index and name not in arcs
+                }
+                arcs.update(self._resolve_buffer_arcs(pydb, missing_masters))
+            pins = arcs.get(master)
+            if pins is None:
                 raise ValueError(f"buffer master {master!r} has no unique input/output arc")
-            input_pin, output_pin = next(iter(arcs))
-            while f"eccdb_buffer_{next_name}" in occupied or f"eccdb_buffer_net_{next_name}" in occupied:
+            input_pin, output_pin = pins
+            while True:
+                name = f"{name_prefix}{next_name}"
+                downstream = f"{name_prefix}net_{next_name}"
                 next_name += 1
-            name, downstream = f"eccdb_buffer_{next_name}", f"eccdb_buffer_net_{next_name}"
-            next_name += 1
+                if name not in occupied and downstream not in occupied:
+                    break
             depth = action.get("segment_tree_depth", -1)
             sinks = frozenset(sink_pins)
-            chain = ancestry.setdefault(net, [])
-            parent = next((key for level, branch, key in reversed(chain)
+            net_ancestry = ancestry.setdefault(net, [])
+            parent = next((key for level, branch, key in reversed(net_ancestry)
                            if level < depth and sinks <= branch), "")
-            chain.append((depth, sinks, str(index)))
+            net_ancestry.append((depth, sinks, str(index)))
             rows.append({
                 "action_id": str(index), "parent_action_id": parent,
                 "source_net": net, "instance_name": name, "net_name": downstream, "master": master,
@@ -336,31 +461,81 @@ class PlaceIOFunction:
         if not raw_db.timing_enabled:
             raise RuntimeError("ECC backend does not support sizing writeback")
         pydb = raw_db.pydb
-        if len(cell_ids) != len(pydb.inst_main_id):
+        inst_main_ids = pydb.inst_main_id
+        _validate_ndarray_1d(cell_ids, "cell_ids")
+        _validate_ndarray_1d(inst_main_ids, "inst_main_id")
+        num_nodes = len(cell_ids)
+        if num_nodes != len(inst_main_ids):
             raise ValueError("sizing target count does not match ECC PyPlaceDB nodes")
-        if current_cell_ids is not None and len(current_cell_ids) != len(cell_ids):
-            raise ValueError("sizing source count does not match target nodes")
+        if current_cell_ids is not None:
+            _validate_ndarray_1d(current_cell_ids, "current_cell_ids")
+            if len(current_cell_ids) != num_nodes:
+                raise ValueError("sizing source count does not match target nodes")
+
+        starts = libcell_offsets = None
         node_ids = []
         target_names = []
-        for node_id, target_id in enumerate(cell_ids):
-            target_id = int(target_id)
-            main_id = int(pydb.inst_main_id[node_id])
-            if main_id < 0:
-                if target_id >= 0:
-                    raise ValueError(f"node {node_id} has no Liberty family")
-                continue
-            start = int(pydb.main_id_2_cell_id_start[main_id])
-            end = int(pydb.main_id_2_cell_id_start[main_id + 1])
-            current_id = (
-                start + int(pydb.inst_libcell_offset[node_id])
-                if current_cell_ids is None else int(current_cell_ids[node_id])
+        for offset in range(0, num_nodes, _SIZING_CHUNK_SIZE):
+            chunk = slice(offset, offset + _SIZING_CHUNK_SIZE)
+            targets = _as_int64_1d(cell_ids[chunk], "cell_ids")
+            families = _as_int64_1d(inst_main_ids[chunk], "inst_main_id")
+            current_ids = (
+                None if current_cell_ids is None
+                else _as_int64_1d(current_cell_ids[chunk], "current_cell_ids")
             )
-            if target_id == current_id:
-                continue
-            if not start <= target_id < end or target_id >= len(cell_master_names):
-                raise ValueError(f"node {node_id} sizing target is outside its Liberty family")
-            node_ids.append(node_id)
-            target_names.append(cell_master_names[target_id])
+            has_family = families >= 0
+            invalid = ~has_family & (targets >= 0)
+            changed = np.zeros(len(targets), dtype=bool)
+            if has_family.any():
+                if starts is None:
+                    starts = _as_int64_1d(
+                        pydb.main_id_2_cell_id_start, "main_id_2_cell_id_start",
+                    )
+                    if current_cell_ids is None:
+                        libcell_offsets = pydb.inst_libcell_offset
+                        if isinstance(libcell_offsets, np.ndarray) and libcell_offsets.ndim != 1:
+                            raise ValueError("inst_libcell_offset must be 1D")
+                        if len(libcell_offsets) != num_nodes:
+                            raise ValueError(
+                                "sizing offset count does not match ECC PyPlaceDB nodes"
+                            )
+                families = families[has_family]
+                family_starts = starts[families]
+                family_targets = targets[has_family]
+                if current_ids is None:
+                    if isinstance(libcell_offsets, np.ndarray):
+                        family_offsets = libcell_offsets[chunk][has_family]
+                    else:
+                        family_offsets = list(compress(libcell_offsets[chunk], has_family))
+                    offsets = _as_int64_1d(family_offsets, "inst_libcell_offset")
+                    int64 = np.iinfo(np.int64)
+                    # Clamp offsets by sign to keep the bound calculations in range.
+                    sum_overflow = (
+                        (family_starts > int64.max - np.maximum(offsets, 0))
+                        | (family_starts < int64.min - np.minimum(offsets, 0))
+                    )
+                    safe_offsets = np.where(sum_overflow, 0, offsets)
+                    family_changed = sum_overflow | (
+                        family_targets != (family_starts + safe_offsets)
+                    )
+                else:
+                    family_changed = family_targets != current_ids[has_family]
+                changed[has_family] = family_changed
+                invalid[has_family] = family_changed & (
+                    (family_targets < family_starts)
+                    | (family_targets >= starts[families + 1])
+                    | (family_targets >= len(cell_master_names))
+                )
+            if invalid.any():
+                local_id = int(invalid.argmax())
+                node_id = offset + local_id
+                if has_family[local_id]:
+                    raise ValueError(f"node {node_id} sizing target is outside its Liberty family")
+                raise ValueError(f"node {node_id} has no Liberty family")
+            for local_id in np.flatnonzero(changed).tolist():
+                node_ids.append(offset + local_id)
+                target_names.append(cell_master_names[int(targets[local_id])])
+
         if not node_ids:
             return {"ok": True, "accepted_count": 0, "requested_count": 0, "rejected_count": 0}
         try:

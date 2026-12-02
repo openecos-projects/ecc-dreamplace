@@ -5,10 +5,25 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-
 from dreamplace.macroPlaceDB import MacroPlaceDB
 from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
-from dreamplace.replay_capture import initialize
+from dreamplace.replay_capture import capture_native_backend, initialize
+
+
+@pytest.mark.parametrize("handle", ["database", "module"])
+def test_native_replay_resolves_database_and_legacy_module(tmp_path, monkeypatch, handle):
+    replay_geometry = Mock(return_value='{"objects": {}}')
+    api = SimpleNamespace(replay_geometry=replay_geometry)
+    target = api if handle == "database" else SimpleNamespace(ecc=api)
+    backend = SimpleNamespace(**{handle: target})
+    monkeypatch.setenv("ECC_REPLAY_CAPTURE_DIR", str(tmp_path))
+    monkeypatch.setenv("ECC_REPLAY_START_NS", str(time.monotonic_ns()))
+
+    capture_native_backend(backend, "sizing_committed")
+
+    replay_geometry.assert_called_once_with()
+    frame, = tmp_path.glob("dp-native-*.json")
+    assert json.loads(frame.read_text(encoding="utf-8"))["phase"] == "sizing_committed"
 
 
 def test_native_replay_captures_eccdb_sizing_and_placement(tmp_path, monkeypatch):
@@ -59,7 +74,7 @@ END DESIGN
         shift_factor=(0, 0),
     )
     backend = PlaceIOFunction.read(params, database)
-    assert backend.module is database
+    assert backend.database is database
 
     # Supply the timing metadata in Python while sizing and moving the live database.
     backend.timing_enabled = True

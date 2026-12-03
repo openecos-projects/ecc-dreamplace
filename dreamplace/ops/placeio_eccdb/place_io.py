@@ -480,7 +480,8 @@ class PlaceIOFunction:
         if num_nodes != len(inst_main_ids):
             raise ValueError("sizing target count does not match ECC PyPlaceDB nodes")
         if current_cell_ids is not None:
-            _validate_ndarray_1d(current_cell_ids, "current_cell_ids")
+            if isinstance(current_cell_ids, np.ndarray) and current_cell_ids.ndim != 1:
+                raise ValueError("current_cell_ids must be 1D")
             if len(current_cell_ids) != num_nodes:
                 raise ValueError("sizing source count does not match target nodes")
 
@@ -491,10 +492,6 @@ class PlaceIOFunction:
             chunk = slice(offset, offset + _SIZING_CHUNK_SIZE)
             targets = _as_int64_1d(cell_ids[chunk], "cell_ids")
             families = _as_int64_1d(inst_main_ids[chunk], "inst_main_id")
-            current_ids = (
-                None if current_cell_ids is None
-                else _as_int64_1d(current_cell_ids[chunk], "current_cell_ids")
-            )
             has_family = families >= 0
             invalid = ~has_family & (targets >= 0)
             changed = np.zeros(len(targets), dtype=bool)
@@ -514,7 +511,7 @@ class PlaceIOFunction:
                 families = families[has_family]
                 family_starts = starts[families]
                 family_targets = targets[has_family]
-                if current_ids is None:
+                if current_cell_ids is None:
                     if isinstance(libcell_offsets, np.ndarray):
                         family_offsets = libcell_offsets[chunk][has_family]
                     else:
@@ -531,7 +528,12 @@ class PlaceIOFunction:
                         family_targets != (family_starts + safe_offsets)
                     )
                 else:
-                    family_changed = family_targets != current_ids[has_family]
+                    if isinstance(current_cell_ids, np.ndarray):
+                        family_current = current_cell_ids[chunk][has_family]
+                    else:
+                        family_current = list(compress(current_cell_ids[chunk], has_family))
+                    current_ids = _as_int64_1d(family_current, "current_cell_ids")
+                    family_changed = family_targets != current_ids
                 changed[has_family] = family_changed
                 invalid[has_family] = family_changed & (
                     (family_targets < family_starts)

@@ -233,6 +233,34 @@ def test_csr_rows_without_rows(starts):
     assert rows.dtype == object
 
 
+def test_writable_pin_maps_are_isolated_from_flat_buffers_and_cached_rows():
+    geometry = SimpleNamespace(
+        flat_node2pin_map=np.array([0, 2, 1], dtype=np.int32),
+        flat_node2pin_start_map=np.array([0, 2, 3], dtype=np.int32),
+        flat_net2pin_map=np.array([0, 1, 2], dtype=np.int32),
+        flat_net2pin_start_map=np.array([0, 1, 3], dtype=np.int32),
+    )
+    geometry.flat_node2pin_map.setflags(write=False)
+    geometry.flat_net2pin_map.setflags(write=False)
+    table = ColumnarPlaceTable(geometry, timing=None, backend=None)
+    cached_node_rows, cached_net_rows = table.node2pin_map, table.net2pin_map
+
+    node_rows, net_rows = table.writable_pin_maps()
+
+    for rows, cached_rows, flat in (
+        (node_rows, cached_node_rows, table.flat_node2pin_map),
+        (net_rows, cached_net_rows, table.flat_net2pin_map),
+    ):
+        original_rows = [row.tolist() for row in cached_rows]
+        original_flat = flat.copy()
+        assert rows.flags.writeable
+        assert [row.tolist() for row in rows] == original_rows
+        for row in rows:
+            row[:] = -1
+        assert [row.tolist() for row in cached_rows] == original_rows
+        np.testing.assert_array_equal(flat, original_flat)
+
+
 @pytest.mark.parametrize(
     "engine, expected",
     [("eccdb", True), ("ecc", True), ("openroad", True), ("ieda", False)],

@@ -4725,15 +4725,7 @@ class MacroPlaceDB(object):
                 dtype=self.dtype)
 
         if columnar:
-            from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable
-
-            # sort() rewrites pin IDs in these rows. Give each map its own backing.
-            self.node2pin_map = ColumnarPlaceTable._csr_rows(
-                self.flat_node2pin_map.copy(), self.flat_node2pin_start_map
-            )
-            self.net2pin_map = ColumnarPlaceTable._csr_rows(
-                self.flat_net2pin_map.copy(), self.flat_net2pin_start_map
-            )
+            self.node2pin_map, self.net2pin_map = pydb.writable_pin_maps()
         else:
             for pin_map in (self.node2pin_map, self.net2pin_map):
                 for i, pins in enumerate(pin_map):

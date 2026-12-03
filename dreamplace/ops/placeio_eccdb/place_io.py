@@ -156,6 +156,13 @@ class ColumnarPlaceTable:
         rows.setflags(write=False)
         return rows
 
+    def writable_pin_maps(self):
+        """Return writable node2pin and net2pin rows backed by private CSR copies."""
+        return (
+            self._csr_rows(self.flat_node2pin_map.copy(), self.flat_node2pin_start_map),
+            self._csr_rows(self.flat_net2pin_map.copy(), self.flat_net2pin_start_map),
+        )
+
     @cached_property
     def regions(self):
         return tuple(self._csr_rows(self.flat_region_boxes, self.flat_region_boxes_start))

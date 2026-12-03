@@ -304,6 +304,51 @@ def timing_backend():
     return backend
 
 
+@pytest.mark.parametrize("chunk_size", [1, 2])
+@pytest.mark.parametrize(
+    "current_cell_ids",
+    [
+        pytest.param([None, 10], id="list"),
+        pytest.param(np.array([None, 10], dtype=object), id="object-array"),
+        pytest.param(np.ma.array([0, 10], mask=[True, False]), id="masked-array"),
+    ],
+)
+def test_sizing_skips_current_ids_for_nodes_without_a_family(
+    timing_backend, monkeypatch, chunk_size, current_cell_ids,
+):
+    monkeypatch.setattr(place_io, "_SIZING_CHUNK_SIZE", chunk_size)
+    monkeypatch.delenv("ECC_REPLAY_CAPTURE_DIR", raising=False)
+    timing_backend.pydb = SimpleNamespace(
+        inst_main_id=[-1, 0],
+        main_id_2_cell_id_start=[0, 12],
+        apply_sizing=Mock(return_value={"ok": True, "accepted_count": 1, "rejected_count": 0}),
+    )
+    cell_master_names = [f"BUF_X{drive}" for drive in range(1, 13)]
+
+    summary = PlaceIOFunction.apply_sizing(
+        timing_backend, [-1, 11], cell_master_names, current_cell_ids=current_cell_ids,
+    )
+
+    timing_backend.pydb.apply_sizing.assert_called_once_with([1], ["BUF_X12"])
+    assert summary == {"ok": True, "accepted_count": 1, "rejected_count": 0, "requested_count": 1}
+
+
+def test_sizing_rejects_masked_current_id_for_node_with_family(timing_backend):
+    pydb = timing_backend.pydb = SimpleNamespace(
+        inst_main_id=[-1, 0],
+        main_id_2_cell_id_start=[0, 2],
+        apply_sizing=Mock(),
+    )
+    current_cell_ids = np.ma.array([0, 0], mask=[False, True])
+
+    with pytest.raises(ValueError, match="^current_cell_ids must not contain masked values$"):
+        PlaceIOFunction.apply_sizing(
+            timing_backend, [-1, 1], ["BUF_X1", "BUF_X2"], current_cell_ids=current_cell_ids,
+        )
+
+    pydb.apply_sizing.assert_not_called()
+
+
 def test_refresh_rejects_disabled_timing_before_reading_tables(timing_backend):
     timing_backend.timing_enabled = False
     original_table = timing_backend.pydb

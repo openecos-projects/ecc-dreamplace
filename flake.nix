@@ -14,6 +14,7 @@
       bison,
       boost,
       flex,
+      bzip2,
       pkg-config,
       spdlog,
     }: python3Packages.buildPythonPackage rec {
@@ -63,8 +64,7 @@
         torch
         wheel
       ];
-
-      buildInputs = [ boost cairo flex spdlog ];
+      buildInputs = [ boost cairo flex spdlog bzip2 ];
       nativeBuildInputs = [ bison flex cmake ninja pkg-config ];
 
       dontUseCmakeConfigure = true;

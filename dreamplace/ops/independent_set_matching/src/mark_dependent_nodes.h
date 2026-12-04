@@ -24,8 +24,11 @@ void mark_dependent_nodes(const DetailedPlaceDBType& db, IndependentSetMatchingS
     {
         int node_pin_id = db.flat_node2pin_map[node2pin_id];
         int net_id = db.pin2net_map[node_pin_id];
-        if (db.net_mask[net_id])
+        if (db.active_net(net_id))
         {
+#ifdef SOFT_DEPENDENCY
+            const bool strict_net = db.critical_net(net_id);
+#endif
             int net2pin_start = db.flat_net2pin_start_map[net_id];
             int net2pin_end = db.flat_net2pin_start_map[net_id+1];
             for (int net2pin_id = net2pin_start; net2pin_id < net2pin_end; ++net2pin_id)
@@ -35,7 +38,8 @@ void mark_dependent_nodes(const DetailedPlaceDBType& db, IndependentSetMatchingS
 #ifdef SOFT_DEPENDENCY
                 typename DetailedPlaceDBType::type other_node_xl = db.x[other_node_id];
                 typename DetailedPlaceDBType::type other_node_yl = db.y[other_node_id];
-                if (std::abs(node_xl-other_node_xl) + std::abs(node_yl-other_node_yl) < state.skip_threshold)
+                if (strict_net ||
+                    std::abs(node_xl-other_node_xl) + std::abs(node_yl-other_node_yl) < state.skip_threshold)
                 {
 #endif
                     if (other_node_id < db.num_nodes) // other_node_id may exceed db.num_nodes like IO pins
@@ -48,6 +52,10 @@ void mark_dependent_nodes(const DetailedPlaceDBType& db, IndependentSetMatchingS
             }
         }
     }
+    db.any_star_pair_neighbor(node_id, db.num_nodes, [&](int other_node_id) {
+        state.dependent_markers[other_node_id] = value;
+        return false;
+    });
     state.dependent_markers[node_id] = value; 
 }
 
@@ -55,7 +63,10 @@ void mark_dependent_nodes(const DetailedPlaceDBType& db, IndependentSetMatchingS
 template <typename DetailedPlaceDBType, typename IndependentSetMatchingStateType>
 void mark_dependent_nodes_self(const DetailedPlaceDBType& db, IndependentSetMatchingStateType& state, int node_id)
 {
-    if (state.selected_markers[node_id])
+    if (state.selected_markers[node_id] ||
+        db.any_star_pair_neighbor(node_id, db.num_movable_nodes, [&](int other_node_id) {
+            return state.selected_markers[other_node_id] != 0;
+        }))
     {
         state.dependent_markers[node_id] = 1; 
         return;
@@ -71,8 +82,11 @@ void mark_dependent_nodes_self(const DetailedPlaceDBType& db, IndependentSetMatc
     {
         int node_pin_id = db.flat_node2pin_map[node2pin_id];
         int net_id = db.pin2net_map[node_pin_id];
-        if (db.net_mask[net_id])
+        if (db.active_net(net_id))
         {
+#ifdef SOFT_DEPENDENCY
+            const bool strict_net = db.critical_net(net_id);
+#endif
             int net2pin_start = db.flat_net2pin_start_map[net_id];
             int net2pin_end = db.flat_net2pin_start_map[net_id+1];
             for (int net2pin_id = net2pin_start; net2pin_id < net2pin_end; ++net2pin_id)
@@ -82,7 +96,8 @@ void mark_dependent_nodes_self(const DetailedPlaceDBType& db, IndependentSetMatc
 #ifdef SOFT_DEPENDENCY
                 typename DetailedPlaceDBType::type other_node_xl = db.x[other_node_id];
                 typename DetailedPlaceDBType::type other_node_yl = db.y[other_node_id];
-                if (std::abs(node_xl-other_node_xl) + std::abs(node_yl-other_node_yl) < state.skip_threshold)
+                if (strict_net ||
+                    std::abs(node_xl-other_node_xl) + std::abs(node_yl-other_node_yl) < state.skip_threshold)
                 {
 #endif
                     if (other_node_id < db.num_movable_nodes && state.selected_markers[other_node_id])

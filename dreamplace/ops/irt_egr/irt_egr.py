@@ -34,8 +34,11 @@ class IRT_eGR(object):
             self.placedb.num_nodes : self.placedb.num_nodes
             + self.placedb.num_movable_nodes
         ]
-        if self.params.cell_padding_x >= 0:
-            node_x += self.params.cell_padding_x
+        from dreamplace.cell_padding import left_cell_padding_offset
+
+        left_pad = left_cell_padding_offset(self.params)
+        if left_pad > 0.0:
+            node_x += left_pad
 
         # unscale locations
         unscale_factor = 1.0 / self.params.scale_factor

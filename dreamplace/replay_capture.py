@@ -12,6 +12,8 @@ from pathlib import Path
 
 import numpy as np
 
+from dreamplace.cell_padding import left_cell_padding_offset
+
 
 _aux_sequence = itertools.count()
 _failed_native_run = None
@@ -171,7 +173,7 @@ class PlacementReplayCapture:
             dtype = np.result_type(pos.dtype, np.float32)
             x = pos[:instance_end].astype(dtype)
             y = pos[n:n + instance_end].astype(dtype)
-            cell_padding_x = getattr(params, "cell_padding_x", 0)
+            cell_padding_x = left_cell_padding_offset(params)
             if cell_padding_x > 0:
                 x[:placedb.num_movable_nodes] += cell_padding_x
             halo_x = getattr(params, "macro_halo_x", 0)

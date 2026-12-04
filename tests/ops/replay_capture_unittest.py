@@ -380,16 +380,20 @@ class ReplayCaptureTest(unittest.TestCase):
             xl=0, yl=0, xh=100, yh=100,
         )
         cases = (
-            ("initial_working_state", 2, False, 4, 5, [8, 11, 30, 40, 44, 60]),
-            ("pre_optimizer_step", 2, False, 4, 5, [8, 11, 30, 40, 44, 60]),
-            ("after_legalization", 2, True, 0, 0, [8, 18, 30, 40, 50, 60]),
-            ("after_detailed_placement", 0, True, 0, 0, [10, 20, 30, 40, 50, 60]),
+            ("initial_working_state", 2, False, False, 4, 5, [8, 11, 30, 40, 44, 60]),
+            ("pre_optimizer_step", 2, False, False, 4, 5, [8, 11, 30, 40, 44, 60]),
+            ("after_legalization", 2, False, True, 0, 0, [8, 18, 30, 40, 50, 60]),
+            ("initial_working_state", 2, True, False, 4, 5, [10, 13, 30, 40, 44, 60]),
+            ("pre_optimizer_step", 2, True, False, 4, 5, [10, 13, 30, 40, 44, 60]),
+            ("after_legalization", 2, True, True, 0, 0, [10, 20, 30, 40, 50, 60]),
+            ("after_detailed_placement", 0, True, True, 0, 0, [10, 20, 30, 40, 50, 60]),
         )
-        for phase, padding, halo_restored, pin_x, pin_y, positions in cases:
-            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as tmp:
+        for phase, padding, single_sided, halo_restored, pin_x, pin_y, positions in cases:
+            with self.subTest(phase=phase, single_sided=single_sided), tempfile.TemporaryDirectory() as tmp:
                 recorder = PlacementReplayCapture(tmp, 0)
                 params = SimpleNamespace(
                     scale_factor=0.5, shift_factor=[100, 200], cell_padding_x=padding,
+                    single_side_cell_padding_flag=int(single_sided),
                     macro_halo_x=3, macro_halo_y=6, _replay_macro_halo_restored=halo_restored,
                     macro_pin_halo_x=pin_x, macro_pin_halo_y=pin_y,
                 )

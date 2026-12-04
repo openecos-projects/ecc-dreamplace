@@ -100,11 +100,13 @@ class _ActionCellAatContribution(torch.autograd.Function):
         )
         if ctx.context is not None:
             ctx.context.native_action_backward_used = True
-            if global_rows is not None:
-                rows = global_rows.to(device=finite.device).long()
-                ctx.context.valid_arcs[rows] &= finite
+            all_finite = bool(finite.all().item())
+            if global_rows is not None and getattr(ctx.context, "valid_arcs", None) is not None:
+                if not all_finite:
+                    rows = global_rows.to(device=finite.device).long()
+                    ctx.context.valid_arcs[rows] &= finite
             else:
-                ctx.context._action_backward_all_finite = bool(finite.all().item())
+                ctx.context._action_backward_all_finite = all_finite
         return (None, grad_beta) + (None,) * 19
 
 
@@ -207,6 +209,40 @@ def apply_action_cell_aat(
         return pins[0].new_zeros((0, 8))
     if context is not None:
         context.action_cell_aat_calls += 1
+    native = lut_entry_2d_op._select_module(pins[0])
+    if (
+        context is not None
+        and defer_target_queries
+        and not getattr(context, "evaluate_targets", False)
+        and global_rows is not None
+        and hasattr(native, "cell_aat_action_backward")
+    ):
+        if cap_delta_r is None:
+            cap_delta_r = torch.zeros(
+                (int(arcs.shape[0]), int(target_arc_ids.shape[1])),
+                device=arcs.device,
+                dtype=pins[0].dtype,
+            )
+        if cap_delta_f is None:
+            cap_delta_f = torch.zeros_like(cap_delta_r)
+        context.native_values_used = hasattr(native, "cell_aat_values")
+        context.native_action_values_used = False
+        return _deferred_action_values(
+            arcs,
+            pins,
+            tables,
+            smooth,
+            alpha,
+            target_arc_ids=target_arc_ids,
+            target_senses=target_senses,
+            valid_arcs=valid_arcs,
+            inst_ids=inst_ids,
+            beta=beta,
+            context=context,
+            global_rows=global_rows,
+            cap_delta_r=cap_delta_r,
+            cap_delta_f=cap_delta_f,
+        )
     non_unate = (arcs[:, 4] != 1) & (arcs[:, 4] != -1)
     non_unate &= ((target_senses == arcs[:, 4, None]) | ~valid_arcs).all(dim=1)
     if bool(non_unate.any()):
@@ -250,7 +286,6 @@ def apply_action_cell_aat(
             )
             result = result.index_copy(0, other, values)
         return result
-    native = lut_entry_2d_op._select_module(pins[0])
     if cap_delta_r is None:
         cap_delta_r = torch.zeros(
             (int(arcs.shape[0]), int(target_arc_ids.shape[1])),
@@ -259,31 +294,6 @@ def apply_action_cell_aat(
         )
     if cap_delta_f is None:
         cap_delta_f = torch.zeros_like(cap_delta_r)
-    if (
-        context is not None
-        and defer_target_queries
-        and not getattr(context, "evaluate_targets", False)
-        and global_rows is not None
-        and hasattr(native, "cell_aat_action_backward")
-    ):
-        context.native_values_used = hasattr(native, "cell_aat_values")
-        context.native_action_values_used = False
-        return _deferred_action_values(
-            arcs,
-            pins,
-            tables,
-            smooth,
-            alpha,
-            target_arc_ids=target_arc_ids,
-            target_senses=target_senses,
-            valid_arcs=valid_arcs,
-            inst_ids=inst_ids,
-            beta=beta,
-            context=context,
-            global_rows=global_rows,
-            cap_delta_r=cap_delta_r,
-            cap_delta_f=cap_delta_f,
-        )
     if context is not None:
         use_native_action = use_native_action and not getattr(context, "evaluate_targets", False)
         context.native_values_used = hasattr(native, "cell_aat_values")
@@ -357,8 +367,9 @@ def apply_action_cell_aat(
         delta = torch.nan_to_num(delta, nan=0.0, posinf=0.0, neginf=0.0)
         delta[..., 4:] = 0.0
     if context is not None and global_rows is not None:
-        rows = global_rows.to(effective_valid.device).long()
-        context.valid_arcs[rows] &= effective_valid
+        if not bool(effective_valid.all()):
+            rows = global_rows.to(effective_valid.device).long()
+            context.valid_arcs[rows] &= effective_valid
     inst_ids = inst_ids.long()
     safe_inst_ids = inst_ids.clamp(min=0)
     weights = (
@@ -373,6 +384,19 @@ def apply_action_cell_aat(
 def refresh_action_valid_instances(context):
     """Recompute the all-arcs mask after target-value finiteness is known."""
 
+    arc_version = (context.valid_arcs.data_ptr(), context.valid_arcs._version)
+    if getattr(context, "_refreshed_valid_arcs_version", None) == arc_version:
+        actions = context.mapping_summary.get("actions")
+        if isinstance(actions, dict):
+            for action_index, action in enumerate(context.action_names):
+                summary = actions.get(action)
+                if isinstance(summary, dict) and "timing_valid_instance_count" not in summary:
+                    summary["timing_invalid_instance_count"] = 0
+                    summary["timing_valid_instance_count"] = int(
+                        context.valid_instances[:, action_index].sum().item()
+                    )
+        return context.valid_instances
+
     num_instances = int(context.beta.shape[0])
     num_actions = int(context.beta.shape[1])
     previous_valid = context.valid_instances.clone()
@@ -380,6 +404,7 @@ def refresh_action_valid_instances(context):
     rows = context.inst_ids >= 0
     if not bool(rows.any()):
         context.valid_instances.zero_()
+        context._refreshed_valid_arcs_version = arc_version
         return context.valid_instances
     instance_ids = context.inst_ids[rows]
     counts = torch.zeros(
@@ -388,11 +413,12 @@ def refresh_action_valid_instances(context):
         device=context.valid_instances.device,
     )
     bad = torch.zeros_like(counts)
+    ones = torch.ones_like(instance_ids)
     for action in range(num_actions):
         counts[:, action].scatter_add_(
             0,
             instance_ids,
-            torch.ones_like(instance_ids),
+            ones,
         )
         bad[:, action].scatter_add_(
             0,
@@ -401,6 +427,7 @@ def refresh_action_valid_instances(context):
         )
     valid = (counts > 0) & (bad == 0)
     context.valid_instances.copy_(valid & context.valid_instances)
+    context._refreshed_valid_arcs_version = arc_version
     timing_invalid = previous_valid & ~context.valid_instances
     actions = context.mapping_summary.get("actions")
     if isinstance(actions, dict):
@@ -416,7 +443,134 @@ def refresh_action_valid_instances(context):
     return context.valid_instances
 
 
+def apply_action_clk2q_aat(
+    timing,
+    level_inst_arcs,
+    start,
+    end,
+    pin_lanes,
+    clock_inputs,
+    pin_caps,
+    *,
+    use_surrogate,
+):
+    """Attach discrete-action LUT probes to level-0 clock-to-Q arcs."""
+
+    pin_rAAT, pin_fAAT, pin_rtran, pin_ftran = pin_lanes
+    pin_r_aat_in, pin_f_aat_in, pin_r_slew_in, pin_f_slew_in = clock_inputs
+    pin_net_cap_rise, pin_net_cap_fall = pin_caps
+    device = pin_rAAT.device
+    start_idx = int(start.detach().item()) if torch.is_tensor(start) else int(start)
+    end_idx = int(end.detach().item()) if torch.is_tensor(end) else int(end)
+    if start_idx >= end_idx:
+        return (
+            torch.empty(0, dtype=torch.long, device=device),
+            pin_rAAT,
+            pin_fAAT,
+            pin_rtran,
+            pin_ftran,
+        )
+    if use_surrogate:
+        raise RuntimeError("lut_action requires the fixed-master native cell LUT path")
+    from .cell_aat_native import _tables
+    from .hard_scatter_native import scatter_slew_max
+    from .timing_propagation import (
+        SMOOTH_MAX_ALPHA,
+        SMOOTH_MAX_ENABLED,
+        _force_hard_pairwise_max_enabled,
+        scatter_timing_max,
+    )
+
+    tables = _tables(timing)
+    if tables is None:
+        raise RuntimeError(
+            "lut_action requires raw 2D LUT tables; cached coefficient "
+            "tables are not supported by the action path"
+        )
+    action_context = timing._active_discrete_action_context
+    num_pins = pin_rAAT.numel()
+    clk_arcs = level_inst_arcs.clone()
+    clock_pins = getattr(timing, "clock_pins", None)
+    if clock_pins is not None and clock_pins.numel() > 0:
+        clk_arcs[:, 0] = clock_pins.to(device=device, dtype=clk_arcs.dtype)[
+            level_inst_arcs[:, 0].long()
+        ]
+    in_pins = clk_arcs[:, 0].long()
+    out_pins = level_inst_arcs[:, 1]
+    clk_ra = pin_rAAT.new_zeros(num_pins)
+    clk_fa = pin_fAAT.new_zeros(num_pins)
+    if pin_r_aat_in is not None:
+        clk_ra = clk_ra.index_put((in_pins,), pin_r_aat_in, accumulate=False)
+        clk_fa = clk_fa.index_put((in_pins,), pin_f_aat_in, accumulate=False)
+    clk_rs = pin_rtran.new_zeros(num_pins).index_put(
+        (in_pins,), pin_r_slew_in, accumulate=False
+    )
+    clk_fs = pin_ftran.new_zeros(num_pins).index_put(
+        (in_pins,), pin_f_slew_in, accumulate=False
+    )
+    global_rows = torch.arange(start_idx, end_idx, device=device, dtype=torch.long)
+    updates = apply_action_cell_aat(
+        clk_arcs,
+        (
+            clk_ra,
+            clk_fa,
+            clk_rs,
+            clk_fs,
+            pin_net_cap_rise[:num_pins],
+            pin_net_cap_fall[:num_pins],
+        ),
+        tables,
+        SMOOTH_MAX_ENABLED and not _force_hard_pairwise_max_enabled(),
+        SMOOTH_MAX_ALPHA,
+        target_arc_ids=action_context.target_arc_ids.index_select(0, global_rows),
+        target_senses=action_context.target_senses.index_select(0, global_rows),
+        valid_arcs=action_context.valid_arcs.index_select(0, global_rows),
+        inst_ids=action_context.inst_ids.index_select(0, global_rows),
+        beta=action_context.beta,
+        context=action_context,
+        global_rows=global_rows,
+        cap_delta_r=(
+            action_context.output_rcap_delta.index_select(0, global_rows)
+            if action_context.output_rcap_delta is not None
+            else None
+        ),
+        cap_delta_f=(
+            action_context.output_fcap_delta.index_select(0, global_rows)
+            if action_context.output_fcap_delta is not None
+            else None
+        ),
+        need_delays=False,
+        defer_target_queries=True,
+    )
+    r_trans = torch.where(
+        updates[:, 2] > -1e8, updates[:, 2], torch.zeros_like(updates[:, 2])
+    )
+    f_trans = torch.where(
+        updates[:, 3] > -1e8, updates[:, 3], torch.zeros_like(updates[:, 3])
+    )
+    pin_rAAT = scatter_timing_max(
+        pin_rAAT,
+        out_pins,
+        updates[:, 0],
+        include_self=False,
+        mode=timing.timing_aggregation_mode,
+        tau_ps=timing.timing_aggregation_tau_ps,
+    )
+    pin_fAAT = scatter_timing_max(
+        pin_fAAT,
+        out_pins,
+        updates[:, 1],
+        include_self=False,
+        mode=timing.timing_aggregation_mode,
+        tau_ps=timing.timing_aggregation_tau_ps,
+    )
+    pin_rtran = scatter_slew_max(pin_rtran, out_pins.long(), r_trans, include_self=False)
+    pin_ftran = scatter_slew_max(pin_ftran, out_pins.long(), f_trans, include_self=False)
+    return (torch.unique(timing.pin_net[out_pins]), pin_rAAT, pin_fAAT, pin_rtran, pin_ftran)
+
+
 __all__ = [
     "apply_action_cell_aat",
+    "apply_action_clk2q_aat",
     "refresh_action_valid_instances",
 ]

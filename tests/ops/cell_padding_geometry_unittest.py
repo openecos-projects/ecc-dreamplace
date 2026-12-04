@@ -120,6 +120,225 @@ class CellPaddingGeometryTest(unittest.TestCase):
             padded_area, MAX_MOVABLE_UTILIZATION * placedb.total_space_area
         )
 
+    def test_single_side_padding_adds_right_reserve_without_shifting_origins_or_pins(self):
+        import torch
+        from dreamplace.cell_padding import recover_active_cell_padding
+
+        placedb = MacroPlaceDB(None)
+        placedb.num_physical_nodes = 2
+        placedb.num_terminals = 0
+        placedb.num_terminal_NIs = 0
+        placedb.movable_slice = slice(0, 2)
+        placedb.fixed_slice = slice(2, 2)
+        placedb.node_size_x = np.array([10.0, 20.0])
+        placedb.node_size_y = np.array([2.0, 2.0])
+        placedb.node_x = np.array([0.0, 12.0])
+        placedb.node_y = np.array([0.0, 0.0])
+        placedb.pin_offset_x = np.array([1.0, 2.0])
+        placedb.pin_offset_y = np.array([0.0, 0.0])
+        placedb.pin2node_map = np.array([0, 1], dtype=np.int32)
+        placedb.site_width = 2.0
+        placedb.row_height = 2.0
+        placedb.total_space_area = 90.0
+        params = SimpleNamespace(
+            cell_padding_x=0.0,
+            cell_padding_sites=1,
+            single_side_cell_padding_flag=1,
+            macro_only=False,
+            macro_halo_x=0.0,
+            macro_halo_y=0.0,
+            macro_pin_halo_x=0.0,
+            macro_pin_halo_y=0.0,
+            bndry_padding_x=0.0,
+            bndry_padding_y=0.0,
+        )
+
+        placedb.update_macros(params)
+        placedb._apply_cell_padding(params)
+
+        self.assertEqual((params.cell_padding_x, placedb.cell_padding_x), (2.0, 2.0))
+        np.testing.assert_array_equal(placedb.node_size_x, [12.0, 22.0])
+        np.testing.assert_array_equal(placedb.node_x, [0.0, 12.0])
+        np.testing.assert_array_equal(placedb.pin_offset_x, [1.0, 2.0])
+
+        data_collections = SimpleNamespace(
+            node_size_x=torch.tensor(placedb.node_size_x, dtype=torch.float64),
+            pin_offset_x=torch.tensor(placedb.pin_offset_x, dtype=torch.float64),
+        )
+        pos = torch.tensor([0.0, 12.0, 0.0, 0.0], dtype=torch.float64)
+        recovered = recover_active_cell_padding(params, placedb, data_collections, pos)
+        self.assertEqual(recovered, 2.0)
+        self.assertEqual(params.cell_padding_x, 0)
+        np.testing.assert_array_equal(data_collections.node_size_x.numpy(), [10.0, 20.0])
+        np.testing.assert_array_equal(data_collections.pin_offset_x.numpy(), [1.0, 2.0])
+        np.testing.assert_array_equal(pos[:2].numpy(), [0.0, 12.0])
+
+    def test_zero_padding_with_single_side_and_dp_flags_is_exact_noop(self):
+        import torch
+        from dreamplace.cell_padding import recover_active_cell_padding
+
+        placedb = MacroPlaceDB(None)
+        placedb.num_physical_nodes = 2
+        placedb.num_terminals = 0
+        placedb.num_terminal_NIs = 0
+        placedb.movable_slice = slice(0, 2)
+        placedb.fixed_slice = slice(2, 2)
+        placedb.node_size_x = np.array([10.0, 20.0])
+        placedb.node_size_y = np.array([2.0, 2.0])
+        placedb.node_x = np.array([0.0, 10.0])
+        placedb.node_y = np.array([0.0, 0.0])
+        placedb.pin_offset_x = np.array([1.0, 2.0])
+        placedb.pin_offset_y = np.array([0.0, 0.0])
+        placedb.pin2node_map = np.array([0, 1], dtype=np.int32)
+        placedb.site_width = 2.0
+        placedb.row_height = 2.0
+        placedb.total_space_area = 90.0
+        params = SimpleNamespace(
+            cell_padding_x=0.0,
+            cell_padding_sites=0,
+            single_side_cell_padding_flag=1,
+            detailed_place_with_padding_flag=1,
+            macro_only=False,
+            macro_halo_x=0.0,
+            macro_halo_y=0.0,
+            macro_pin_halo_x=0.0,
+            macro_pin_halo_y=0.0,
+            bndry_padding_x=0.0,
+            bndry_padding_y=0.0,
+        )
+
+        placedb.update_macros(params)
+        placedb._apply_cell_padding(params)
+        self.assertEqual((params.cell_padding_x, placedb.cell_padding_x), (0.0, 0.0))
+        np.testing.assert_array_equal(placedb.node_size_x, [10.0, 20.0])
+        np.testing.assert_array_equal(placedb.node_x, [0.0, 10.0])
+        np.testing.assert_array_equal(placedb.pin_offset_x, [1.0, 2.0])
+
+        data_collections = SimpleNamespace(
+            node_size_x=torch.tensor(placedb.node_size_x, dtype=torch.float64),
+            pin_offset_x=torch.tensor(placedb.pin_offset_x, dtype=torch.float64),
+        )
+        pos = torch.tensor([0.0, 10.0, 0.0, 0.0], dtype=torch.float64)
+        self.assertEqual(
+            recover_active_cell_padding(params, placedb, data_collections, pos), 0.0
+        )
+        np.testing.assert_array_equal(data_collections.node_size_x.numpy(), [10.0, 20.0])
+
+    def test_step_down_padding_syncs_row_gaps_original_tensors_and_fp_info(self):
+        import torch
+        from dreamplace.cell_padding import set_active_cell_padding
+        from dreamplace.row_gap_blockage import RowGapBlockages
+
+        placedb = SimpleNamespace(
+            num_movable_nodes=2,
+            num_terminals=1,
+            num_nodes=3,
+            node_size_x=np.array([14.0, 24.0, 4.0]),
+            node_size_y=np.array([2.0, 2.0, 2.0]),
+            pin_offset_x=np.array([1.0, 2.0]),
+            pin2node_map=np.array([0, 1], dtype=np.int32),
+            cell_padding_x=4.0,
+        )
+        data_collections = SimpleNamespace(
+            node_size_x=torch.tensor([14.0, 24.0, 4.0], dtype=torch.float64),
+            node_size_y=torch.tensor([2.0, 2.0, 2.0], dtype=torch.float64),
+            original_node_size_x=torch.tensor([14.0, 24.0, 4.0], dtype=torch.float64),
+            node_areas=torch.tensor([28.0, 48.0, 8.0], dtype=torch.float64),
+            pin_offset_x=torch.tensor([1.0, 2.0], dtype=torch.float64),
+            original_pin_offset_x=torch.tensor([1.0, 2.0], dtype=torch.float64),
+            num_pins_in_nodes=torch.tensor([1.0, 1.0, 0.0], dtype=torch.float64),
+            node2fence_region_map=torch.tensor([0, 0, 0], dtype=torch.int32),
+            fp_info=SimpleNamespace(cell_padding_x=4.0),
+        )
+        data_collections.row_gap_blockages = RowGapBlockages(
+            np.array([[30.0, 0.0, 32.0, 2.0]]), placedb, data_collections
+        )
+        params = SimpleNamespace(cell_padding_x=4.0, single_side_cell_padding_flag=1)
+        pos = torch.tensor([0.0, 14.0, 28.0, 0.0, 0.0, 0.0], dtype=torch.float64)
+
+        removed_step1 = set_active_cell_padding(
+            params, placedb, data_collections, pos, 2.0
+        )
+        self.assertEqual(removed_step1, 2.0)
+        self.assertEqual(
+            (params.cell_padding_x, placedb.cell_padding_x, data_collections.fp_info.cell_padding_x),
+            (2.0, 2.0, 2.0),
+        )
+        np.testing.assert_array_equal(
+            data_collections.row_gap_blockages.node_size_x[:2].numpy(), [12.0, 22.0]
+        )
+
+        removed_step2 = set_active_cell_padding(
+            params, placedb, data_collections, pos, 0.0
+        )
+        self.assertEqual(removed_step2, 2.0)
+        self.assertEqual(
+            (params.cell_padding_x, placedb.cell_padding_x, data_collections.fp_info.cell_padding_x),
+            (0, 0.0, 0.0),
+        )
+        np.testing.assert_array_equal(data_collections.node_size_x[:2].numpy(), [10.0, 20.0])
+        np.testing.assert_array_equal(
+            data_collections.original_node_size_x[:2].numpy(), [10.0, 20.0]
+        )
+        np.testing.assert_array_equal(data_collections.node_areas[:2].numpy(), [20.0, 40.0])
+        np.testing.assert_array_equal(
+            data_collections.row_gap_blockages.node_size_x[:2].numpy(), [10.0, 20.0]
+        )
+        np.testing.assert_array_equal(placedb.node_size_x[:2], [10.0, 20.0])
+
+    def test_topology_refresh_baseline_preserves_sites_and_single_side_flag(self):
+        placedb = MacroPlaceDB(None)
+        params = SimpleNamespace(
+            shift_factor=[0.0, 0.0],
+            scale_factor=1.0,
+            macro_halo_x=0.0,
+            macro_halo_y=0.0,
+            macro_pin_halo_x=0.0,
+            macro_pin_halo_y=0.0,
+            cell_padding_x=0.0,
+            cell_padding_sites=2,
+            single_side_cell_padding_flag=1,
+            bndry_padding_x=0.0,
+            bndry_padding_y=0.0,
+            target_density=0.7,
+            route_info_input=None,
+            num_bins_x=64,
+            num_bins_y=64,
+            macro_place_flag=False,
+        )
+        placedb._capture_topology_refresh_param_baseline(params)
+        params.cell_padding_x = 0
+        params.cell_padding_sites = 0
+        params.single_side_cell_padding_flag = 0
+        placedb._restore_topology_refresh_params(params)
+        self.assertEqual(
+            (params.cell_padding_sites, params.single_side_cell_padding_flag),
+            (2, 1),
+        )
+
+    def test_params_normalize_cell_padding_flags_and_reject_negative_sites(self):
+        from dreamplace.Params import Params
+
+        p = Params()
+        p.fromJson(
+            {
+                "cell_padding_sites": "2",
+                "single_side_cell_padding_flag": "true",
+                "detailed_place_with_padding_flag": "0",
+            }
+        )
+        self.assertEqual(
+            (
+                p.cell_padding_x,
+                p.cell_padding_sites,
+                p.single_side_cell_padding_flag,
+                p.detailed_place_with_padding_flag,
+            ),
+            (0, 2, 1, 0),
+        )
+        with self.assertRaises(ValueError):
+            Params().fromJson({"cell_padding_sites": -1})
+
 
 if __name__ == "__main__":
     unittest.main()

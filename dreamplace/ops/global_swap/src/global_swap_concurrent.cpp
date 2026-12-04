@@ -229,7 +229,7 @@ T compute_pair_hpwl_general(const DetailedPlaceDB<T>& db,
   for (; node2pin_id < node2pin_id_end; ++node2pin_id) {
     int node_pin_id = db.flat_node2pin_map[node2pin_id];
     int net_id = db.pin2net_map[node_pin_id];
-    if (db.net_mask[net_id]) {
+    if (db.active_net(net_id)) {
       Box<T> box(db.xh, db.yh, db.xl, db.yl);
       int net2pin_id = db.flat_net2pin_start_map[net_id];
       const int net2pin_id_end = db.flat_net2pin_start_map[net_id + 1];
@@ -259,8 +259,13 @@ T compute_pair_hpwl_general(const DetailedPlaceDB<T>& db,
           box.yh = std::max(box.yh, yyl);
         }
       }
-      cost += (box.xh - box.xl + box.yh - box.yl);
+      cost += db.net_weight(net_id) * (box.xh - box.xl + box.yh - box.yl);
     }
+  }
+  if (db.has_star_pairs()) {
+    cost += (T)db.compute_node_star_pair_cost(
+        node_id, node_xl, node_yl, target_node_id, target_node_xl,
+        target_node_yl, skip_node_id);
   }
   return cost;
 }
@@ -274,12 +279,16 @@ void compute_candidate_cost(const DetailedPlaceDB<T>& db, SwapState<T>& state) {
       auto& cand = candidates[j];
       if (cand.node_id[0] < db.num_movable_nodes &&
           cand.node_id[1] < db.num_movable_nodes) {
-        // consider FENCE region
-        if (db.num_regions &&
-            (!db.inside_fence(cand.node_id[0], cand.node_xl[0][1],
-                              cand.node_yl[0][1]) ||
-             !db.inside_fence(cand.node_id[1], cand.node_xl[1][1],
-                              cand.node_yl[1][1]))) {
+        // consider FENCE region and displacement limit
+        if ((db.num_regions &&
+             (!db.inside_fence(cand.node_id[0], cand.node_xl[0][1],
+                               cand.node_yl[0][1]) ||
+              !db.inside_fence(cand.node_id[1], cand.node_xl[1][1],
+                               cand.node_yl[1][1]))) ||
+            !db.within_displacement(cand.node_id[0], cand.node_xl[0][1],
+                                    cand.node_yl[0][1]) ||
+            !db.within_displacement(cand.node_id[1], cand.node_xl[1][1],
+                                    cand.node_yl[1][1])) {
           cand.cost = std::numeric_limits<T>::max();
         } else {
           cand.cost = -compute_pair_hpwl_general(
@@ -338,7 +347,7 @@ void mark_dependent_nodes(const DetailedPlaceDBType& db,
        ++node2pin_id) {
     int node_pin_id = db.flat_node2pin_map[node2pin_id];
     int net_id = db.pin2net_map[node_pin_id];
-    if (db.net_mask[net_id]) {
+    if (db.active_net(net_id)) {
       int net2pin_start = db.flat_net2pin_start_map[net_id];
       int net2pin_end = db.flat_net2pin_start_map[net_id + 1];
       for (int net2pin_id = net2pin_start; net2pin_id < net2pin_end;
@@ -534,7 +543,7 @@ T compute_total_hpwl(const DetailedPlaceDB<T>& db, const SwapState<T>& state,
                      const T* x, const T* y, T* net_hpwls) {
 #pragma omp parallel for num_threads(state.num_threads)
   for (int i = 0; i < db.num_nets; ++i) {
-    net_hpwls[i] = db.compute_net_hpwl(i);
+    net_hpwls[i] = db.compute_net_weighted_hpwl(i);
   }
   T hpwl = 0;
   // I found OpenMP reduction cannot guarantee run-to-run determinism
@@ -605,7 +614,8 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int batch_size, int max_iters,
 
   kernel_time_start = CPUTimer::getGlobaltime();
   std::vector<T> hpwls(max_iters + 1);
-  hpwls[0] = compute_total_hpwl(db, state, db.x, db.y, state.net_hpwls.data());
+  hpwls[0] = compute_total_hpwl(db, state, db.x, db.y, state.net_hpwls.data()) +
+             db.compute_total_star_pair_cost();
   dreamplacePrint(kINFO, "initial hpwl = %.3f\n", hpwls[0]);
   for (int iter = 0; iter < max_iters; ++iter) {
     iter_time_start = CPUTimer::getGlobaltime();
@@ -617,7 +627,8 @@ int globalSwapCPULauncher(DetailedPlaceDB<T> db, int batch_size, int max_iters,
         CPUTimer::getTimerPeriod() * (iter_time_stop - iter_time_start));
 
     hpwls[iter + 1] =
-        compute_total_hpwl(db, state, db.x, db.y, state.net_hpwls.data());
+        compute_total_hpwl(db, state, db.x, db.y, state.net_hpwls.data()) +
+        db.compute_total_star_pair_cost();
     dreamplacePrint(kINFO, "iteration %d: hpwl %.3f => %.3f (imp. %g%%)\n",
                     iter, hpwls[0], hpwls[iter + 1],
                     (1.0 - hpwls[iter + 1] / (double)hpwls[0]) * 100);
@@ -646,7 +657,10 @@ at::Tensor global_swap_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
-    int batch_size, int max_iters) {
+    int batch_size, int max_iters, at::Tensor net_weights,
+    at::Tensor node_max_disp, at::Tensor flat_node2star_pair_start,
+    at::Tensor star_pair_self_pin, at::Tensor star_pair_other_pin,
+    at::Tensor star_pair_a, at::Tensor star_pair_b) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -660,8 +674,10 @@ at::Tensor global_swap_forward(
         flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
         flat_net2pin_start_map, pin2net_map, flat_node2pin_map,
         flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
-        net_mask, xl, yl, xh, yh, site_width, row_height, num_bins_x,
-        num_bins_y, num_movable_nodes, num_terminal_NIs, num_filler_nodes);
+        net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
+        num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
+        num_filler_nodes, node_max_disp, flat_node2star_pair_start,
+        star_pair_self_pin, star_pair_other_pin, star_pair_a, star_pair_b);
     globalSwapCPULauncher(db, batch_size, max_iters, at::get_num_threads());
   });
 

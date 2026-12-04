@@ -138,9 +138,15 @@ def sync_runtime_cells(
             height_values = flat_height[
                 cell_tensor.to(device=flat_height.device)
             ].to(device=node_size_y.device, dtype=node_size_y.dtype)
-            padding_x = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
-            if padding_x > 0.0:
-                width_values = width_values + 2.0 * padding_x
+            from dreamplace.cell_padding import (
+                left_cell_padding_offset,
+                total_cell_padding_width,
+            )
+
+            total_pad = total_cell_padding_width(params)
+            left_pad = left_cell_padding_offset(params)
+            if total_pad > 0.0:
+                width_values = width_values + total_pad
             node_indices_x = inst_tensor.to(device=node_size_x.device)
             node_indices_y = inst_tensor.to(device=node_size_y.device)
             node_size_x[node_indices_x] = width_values
@@ -278,8 +284,8 @@ def sync_runtime_cells(
                             changed_pin_ids.to(device=pin_device)
                         ] += pin_y.to(device=pin_device)
                     else:
-                        if padding_x > 0.0:
-                            pin_x = pin_x + padding_x
+                        if left_pad > 0.0:
+                            pin_x = pin_x + left_pad
                         data_collections.pin_offset_x[
                             changed_pin_ids.to(
                                 device=data_collections.pin_offset_x.device

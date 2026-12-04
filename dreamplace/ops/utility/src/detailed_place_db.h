@@ -53,6 +53,14 @@ struct DetailedPlaceDB {
   const T* pin_offset_x;
   const T* pin_offset_y;
   const unsigned char* net_mask;
+  const T* net_weights = nullptr;
+  const T* node_max_disp = nullptr;
+  const int* flat_node2star_pair_start = nullptr;
+  const int* star_pair_self_pin = nullptr;
+  const int* star_pair_other_pin = nullptr;
+  const T* star_pair_a = nullptr;
+  const T* star_pair_b = nullptr;
+  int num_star_pairs = 0;
   T xl;
   T yl;
   T xh;
@@ -144,39 +152,245 @@ struct DetailedPlaceDB {
     space.xh = floorDiv(space.xh - xl, site_width) * site_width + xl;
     return space;
   }
-  /// @brief compute optimal region for a cell
-  /// The method to compute optimal region ignores the pin offsets of the target
-  /// cell. If we want to consider the pin offsets, there may not be feasible
-  /// box for the optimal region. Thus, this is just an approximate optimal
-  /// region. When using the optimal region, one needs to refer to the center of
-  /// the cell to the region, or the region completely covers the entire cell.
+  inline T net_weight(int net_id) const {
+    return (net_weights != nullptr) ? net_weights[net_id] : (T)1;
+  }
+  inline bool active_net(int net_id) const {
+    return net_mask[net_id] && net_weight(net_id) > (T)0;
+  }
+  inline bool critical_net(int net_id) const {
+    return net_weights != nullptr && net_weights[net_id] > (T)1 + (T)1e-5;
+  }
+  inline bool has_star_pairs() const {
+    return flat_node2star_pair_start != nullptr && num_star_pairs > 0;
+  }
+  template <typename Fn>
+  inline bool any_star_pair_neighbor(int node_id, int max_node_id,
+                                     Fn&& pred) const {
+    if (!has_star_pairs() || node_id < 0 || node_id >= num_movable_nodes) {
+      return false;
+    }
+    for (int sp_idx = flat_node2star_pair_start[node_id];
+         sp_idx < flat_node2star_pair_start[node_id + 1]; ++sp_idx) {
+      int other_node_id = pin2node_map[star_pair_other_pin[sp_idx]];
+      if (other_node_id >= 0 && other_node_id < max_node_id &&
+          pred(other_node_id)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  /// @brief Evaluate 1st+2nd-order StarTdp pair cost for node_id at (node_xl, node_yl).
+  /// If other_node_id == target_node_id, uses (target_node_xl, target_node_yl).
+  /// If other_node_id == skip_node_id, skips the pair to avoid double counting in pair swaps.
+  inline double compute_node_star_pair_cost(
+      int node_id, T node_xl, T node_yl,
+      int target_node_id = -1, T target_node_xl = (T)0, T target_node_yl = (T)0,
+      int skip_node_id = -1) const {
+    if (!has_star_pairs() || node_id < 0 || node_id >= num_movable_nodes) {
+      return 0.0;
+    }
+    double cost = 0.0;
+    int bgn = flat_node2star_pair_start[node_id];
+    int end = flat_node2star_pair_start[node_id + 1];
+    for (int idx = bgn; idx < end; ++idx) {
+      int self_pin = star_pair_self_pin[idx];
+      int other_pin = star_pair_other_pin[idx];
+      int other_node = pin2node_map[other_pin];
+      if (other_node == skip_node_id || other_node == node_id) {
+        continue;
+      }
+      double ox, oy;
+      if (other_node == target_node_id) {
+        ox = (double)target_node_xl + (double)pin_offset_x[other_pin];
+        oy = (double)target_node_yl + (double)pin_offset_y[other_pin];
+      } else {
+        ox = (double)x[other_node] + (double)pin_offset_x[other_pin];
+        oy = (double)y[other_node] + (double)pin_offset_y[other_pin];
+      }
+      double sx = (double)node_xl + (double)pin_offset_x[self_pin];
+      double sy = (double)node_yl + (double)pin_offset_y[self_pin];
+      double dist = std::abs(sx - ox) + std::abs(sy - oy);
+      cost += (double)star_pair_a[idx] * dist +
+              (double)star_pair_b[idx] * dist * dist;
+    }
+    return cost;
+  }
+  inline bool within_displacement(int node_id, T target_x, T target_y) const {
+    if (node_max_disp == nullptr) {
+      return true;
+    }
+    T limit = node_max_disp[node_id];
+    if (limit < (T)0) {
+      return true;
+    }
+    return (std::abs(target_x - init_x[node_id]) +
+            std::abs(target_y - init_y[node_id])) <= limit;
+  }
+  /// @brief compute weighted optimal region for a cell (Goto / FastDP weighted median)
+  /// When net_weights is null, preserves the original bounding-box optimal region.
+  /// When net_weights is provided, computes the exact weighted median interval
+  /// minimizing sum_e w_e * HPWL(e) over incident unmasked nets.
   Box<T> compute_optimal_region(int node_id) const {
-    Box<T> box(std::numeric_limits<T>::max(), std::numeric_limits<T>::max(),
-               -std::numeric_limits<T>::max(), -std::numeric_limits<T>::max());
+    if (net_weights == nullptr && !has_star_pairs()) {
+      Box<T> box(std::numeric_limits<T>::max(), std::numeric_limits<T>::max(),
+                 -std::numeric_limits<T>::max(), -std::numeric_limits<T>::max());
+      for (int node2pin_id = flat_node2pin_start_map[node_id];
+           node2pin_id < flat_node2pin_start_map[node_id + 1]; ++node2pin_id) {
+        int node_pin_id = flat_node2pin_map[node2pin_id];
+        int net_id = pin2net_map[node_pin_id];
+        if (net_mask[net_id]) {
+          for (int net2pin_id = flat_net2pin_start_map[net_id];
+               net2pin_id < flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
+            int net_pin_id = flat_net2pin_map[net2pin_id];
+            int other_node_id = pin2node_map[net_pin_id];
+            if (node_id != other_node_id) {
+              box.xl =
+                  std::min(box.xl, x[other_node_id] + pin_offset_x[net_pin_id]);
+              box.xh =
+                  std::max(box.xh, x[other_node_id] + pin_offset_x[net_pin_id]);
+              box.yl =
+                  std::min(box.yl, y[other_node_id] + pin_offset_y[net_pin_id]);
+              box.yh =
+                  std::max(box.yh, y[other_node_id] + pin_offset_y[net_pin_id]);
+            }
+          }
+        }
+      }
+      shift_box_to_layout(box);
+      return box;
+    }
+
+    constexpr int kMaxOptEndpoints = 256;
+    struct WeightedCoord {
+      T coord;
+      T weight;
+    };
+    WeightedCoord xs[kMaxOptEndpoints];
+    WeightedCoord ys[kMaxOptEndpoints];
+    int n_pts = 0;
+    T total_w = 0;
+    bool overflow = false;
+
     for (int node2pin_id = flat_node2pin_start_map[node_id];
          node2pin_id < flat_node2pin_start_map[node_id + 1]; ++node2pin_id) {
       int node_pin_id = flat_node2pin_map[node2pin_id];
       int net_id = pin2net_map[node_pin_id];
-      if (net_mask[net_id]) {
-        for (int net2pin_id = flat_net2pin_start_map[net_id];
-             net2pin_id < flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
-          int net_pin_id = flat_net2pin_map[net2pin_id];
-          int other_node_id = pin2node_map[net_pin_id];
-          if (node_id != other_node_id) {
-            box.xl =
-                std::min(box.xl, x[other_node_id] + pin_offset_x[net_pin_id]);
-            box.xh =
-                std::max(box.xh, x[other_node_id] + pin_offset_x[net_pin_id]);
-            box.yl =
-                std::min(box.yl, y[other_node_id] + pin_offset_y[net_pin_id]);
-            box.yh =
-                std::max(box.yh, y[other_node_id] + pin_offset_y[net_pin_id]);
-          }
+      if (!net_mask[net_id]) {
+        continue;
+      }
+      T w = net_weight(net_id);
+      if (w <= (T)0) {
+        continue;
+      }
+      T nxl = std::numeric_limits<T>::max();
+      T nxh = -std::numeric_limits<T>::max();
+      T nyl = std::numeric_limits<T>::max();
+      T nyh = -std::numeric_limits<T>::max();
+      bool has_other = false;
+      for (int net2pin_id = flat_net2pin_start_map[net_id];
+           net2pin_id < flat_net2pin_start_map[net_id + 1]; ++net2pin_id) {
+        int net_pin_id = flat_net2pin_map[net2pin_id];
+        int other_node_id = pin2node_map[net_pin_id];
+        if (node_id != other_node_id) {
+          T px = x[other_node_id] + pin_offset_x[net_pin_id];
+          T py = y[other_node_id] + pin_offset_y[net_pin_id];
+          nxl = std::min(nxl, px);
+          nxh = std::max(nxh, px);
+          nyl = std::min(nyl, py);
+          nyh = std::max(nyh, py);
+          has_other = true;
         }
       }
+      if (!has_other) {
+        continue;
+      }
+      if (n_pts + 2 > kMaxOptEndpoints) {
+        overflow = true;
+        break;
+      }
+      xs[n_pts] = {nxl, w};
+      xs[n_pts + 1] = {nxh, w};
+      ys[n_pts] = {nyl, w};
+      ys[n_pts + 1] = {nyh, w};
+      n_pts += 2;
+      total_w += w;
     }
-    shift_box_to_layout(box);
 
+    if (!overflow && has_star_pairs() && node_id >= 0 &&
+        node_id < num_movable_nodes) {
+      int bgn = flat_node2star_pair_start[node_id];
+      int end = flat_node2star_pair_start[node_id + 1];
+      for (int idx = bgn; idx < end; ++idx) {
+        int self_pin = star_pair_self_pin[idx];
+        int other_pin = star_pair_other_pin[idx];
+        int other_node = pin2node_map[other_pin];
+        if (other_node == node_id) {
+          continue;
+        }
+        T ox = x[other_node] + pin_offset_x[other_pin];
+        T oy = y[other_node] + pin_offset_y[other_pin];
+        T sx = x[node_id] + pin_offset_x[self_pin];
+        T sy = y[node_id] + pin_offset_y[self_pin];
+        T cur_dist = std::abs(sx - ox) + std::abs(sy - oy);
+        T w_pair = star_pair_a[idx] + (T)2 * star_pair_b[idx] * cur_dist;
+        if (w_pair <= (T)0) {
+          continue;
+        }
+        if (n_pts + 2 > kMaxOptEndpoints) {
+          break;
+        }
+        xs[n_pts] = {ox, w_pair};
+        xs[n_pts + 1] = {ox, w_pair};
+        ys[n_pts] = {oy, w_pair};
+        ys[n_pts + 1] = {oy, w_pair};
+        n_pts += 2;
+        total_w += w_pair;
+      }
+    }
+
+    if (n_pts == 0 || overflow) {
+      // Fallback to weighted centroid / current cell box
+      Box<T> box(x[node_id], y[node_id], x[node_id] + node_size_x[node_id],
+                 y[node_id] + node_size_y[node_id]);
+      shift_box_to_layout(box);
+      return box;
+    }
+
+    auto weighted_median_interval = [&](WeightedCoord* pts, int count, T half_w,
+                                        T& out_l, T& out_h) {
+      // Insertion sort (count <= 128, typically 4..16)
+      for (int i = 1; i < count; ++i) {
+        WeightedCoord key = pts[i];
+        int j = i - 1;
+        while (j >= 0 && pts[j].coord > key.coord) {
+          pts[j + 1] = pts[j];
+          --j;
+        }
+        pts[j + 1] = key;
+      }
+      T acc = 0;
+      int idx_l = 0;
+      for (int i = 0; i < count; ++i) {
+        acc += pts[i].weight;
+        if (acc >= half_w) {
+          idx_l = i;
+          break;
+        }
+      }
+      out_l = pts[idx_l].coord;
+      int idx_h = idx_l;
+      while (idx_h + 1 < count && acc <= half_w) {
+        ++idx_h;
+        acc += pts[idx_h].weight;
+      }
+      out_h = pts[idx_h].coord;
+    };
+
+    Box<T> box;
+    weighted_median_interval(xs, n_pts, total_w, box.xl, box.xh);
+    weighted_median_interval(ys, n_pts, total_w, box.yl, box.yh);
+    shift_box_to_layout(box);
     return box;
   }
   /// @brief compute HPWL for a net
@@ -198,6 +412,10 @@ struct DetailedPlaceDB {
     }
     return (box.xh - box.xl) + (box.yh - box.yl);
   }
+  /// @brief compute weighted HPWL for a net
+  T compute_net_weighted_hpwl(int net_id) const {
+    return net_weight(net_id) * compute_net_hpwl(net_id);
+  }
   /// @brief compute HPWL for all nets
   T compute_total_hpwl() const {
     // dreamplacePrint(kDEBUG, "start compute_total_hpwl\n");
@@ -208,6 +426,46 @@ struct DetailedPlaceDB {
     }
     // dreamplacePrint(kDEBUG, "end compute_total_hpwl\n");
     return total_hpwl;
+  }
+  /// @brief compute weighted HPWL for all nets
+  T compute_total_weighted_hpwl() const {
+    T total_hpwl = 0;
+    for (int net_id = 0; net_id < num_nets; ++net_id) {
+      total_hpwl += compute_net_weighted_hpwl(net_id);
+    }
+    return total_hpwl;
+  }
+  /// @brief compute total 1st+2nd-order StarTdp pair objective across all pairs
+  T compute_total_star_pair_cost() const {
+    if (!has_star_pairs()) {
+      return (T)0;
+    }
+    double total = 0.0;
+    for (int node_id = 0; node_id < num_movable_nodes; ++node_id) {
+      int bgn = flat_node2star_pair_start[node_id];
+      int end = flat_node2star_pair_start[node_id + 1];
+      for (int idx = bgn; idx < end; ++idx) {
+        int self_pin = star_pair_self_pin[idx];
+        int other_pin = star_pair_other_pin[idx];
+        int other_node = pin2node_map[other_pin];
+        if (other_node == node_id) {
+          continue;
+        }
+        double sx = (double)x[node_id] + (double)pin_offset_x[self_pin];
+        double sy = (double)y[node_id] + (double)pin_offset_y[self_pin];
+        double ox = (double)x[other_node] + (double)pin_offset_x[other_pin];
+        double oy = (double)y[other_node] + (double)pin_offset_y[other_pin];
+        double dist = std::abs(sx - ox) + std::abs(sy - oy);
+        double pair_cost = (double)star_pair_a[idx] * dist +
+                           (double)star_pair_b[idx] * dist * dist;
+        total += (other_node < num_movable_nodes) ? (0.5 * pair_cost) : pair_cost;
+      }
+    }
+    return (T)total;
+  }
+  /// @brief compute total detailed-placement objective (weighted HPWL + StarTdp pairs)
+  T compute_total_objective() const {
+    return compute_total_weighted_hpwl() + compute_total_star_pair_cost();
   }
   /// @brief distribute cells to rows
   void make_row2node_map(const T* vx, const T* vy,

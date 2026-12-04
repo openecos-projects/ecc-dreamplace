@@ -50,11 +50,11 @@ struct IndependentSetMatchingState {
   std::vector<BinMapIndex> node2bin_map;
   std::vector<Space<T> > spaces;  ///< not used yet
 
-  std::vector<std::vector<int> >
+  std::vector<std::vector<int64_t> >
       cost_matrices;  ///< the convergence rate is related to numerical scale
   std::vector<std::vector<int> > solutions;
-  std::vector<int> orig_costs;    ///< original cost before matching
-  std::vector<int> target_costs;  ///< target cost after matching
+  std::vector<int64_t> orig_costs;    ///< original cost before matching
+  std::vector<int64_t> target_costs;  ///< target cost after matching
   std::vector<std::vector<T> >
       target_pos_x;  ///< temporary storage of cell locations
   std::vector<std::vector<T> > target_pos_y;
@@ -65,7 +65,7 @@ struct IndependentSetMatchingState {
   int grid_size;
   int max_diamond_search_sequence;
   int num_moved;
-  T large_number;
+  double large_number;
   T skip_threshold;  ///< ignore connections if cells are far apart
   int num_threads;
 };
@@ -81,7 +81,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int batch_size,
   state.batch_size = batch_size;
   state.set_size = set_size;
   state.num_moved = 0;
-  state.large_number = (db.xh - db.xl + db.yh - db.yl) * set_size;
+  state.large_number = compute_ism_large_number(db, set_size);
   state.skip_threshold = (db.xh - db.xl + db.yh - db.yl) * 0.01;
   state.num_threads = std::max(num_threads, 1);
 
@@ -111,7 +111,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int batch_size,
   state.target_pos_x.resize(state.batch_size);
   state.target_pos_y.resize(state.batch_size);
   state.target_spaces.resize(state.batch_size);
-  std::vector<LAP_SOLVER<int> > solvers(state.num_threads);
+  std::vector<LAP_SOLVER<int64_t> > solvers(state.num_threads);
 
   bool major = false;  // row major
 
@@ -128,7 +128,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int batch_size,
                          apply_solution_time = 0;
 
   std::vector<T> hpwls(max_iters + 1);
-  hpwls.at(0) = db.compute_total_hpwl();
+  hpwls.at(0) = db.compute_total_objective();
   dreamplacePrint(kINFO, "initial hpwl %g\n", hpwls.at(0));
   for (int iter = 0; iter < max_iters; ++iter) {
     iter_timer_start = CPUTimer::getGlobaltime();
@@ -213,8 +213,9 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int batch_size,
         orig_cost += cost_matrix.at(j * independent_set.size() + j);
       }
       int tid = omp_get_thread_num();
+      int64_t skip_cost = static_cast<int64_t>(std::llround(state.large_number));
       target_cost = solvers.at(tid).run(cost_matrix.data(), solution.data(),
-                                        independent_set.size());
+                                        independent_set.size(), skip_cost);
     }
     timer_stop = CPUTimer::getGlobaltime();
     hungarian_time += timer_stop - timer_start;
@@ -230,7 +231,7 @@ void independentSetMatchingCPULauncher(DetailedPlaceDB<T> db, int batch_size,
     apply_solution_runs += 1;
 
     iter_timer_stop = CPUTimer::getGlobaltime();
-    hpwls.at(iter + 1) = db.compute_total_hpwl();
+    hpwls.at(iter + 1) = db.compute_total_objective();
     if ((iter % (std::max(max_iters / 10, 1))) == 0 || iter + 1 == max_iters) {
       state.num_moved = 0;
       for (int i = 0; i < db.num_movable_nodes; ++i) {
@@ -297,7 +298,10 @@ at::Tensor independent_set_matching_forward(
     at::Tensor net_mask, double xl, double yl, double xh, double yh,
     double site_width, double row_height, int num_bins_x, int num_bins_y,
     int num_movable_nodes, int num_terminal_NIs, int num_filler_nodes,
-    int batch_size, int set_size, int max_iters) {
+    int batch_size, int set_size, int max_iters, at::Tensor net_weights,
+    at::Tensor node_max_disp, at::Tensor flat_node2star_pair_start,
+    at::Tensor star_pair_self_pin, at::Tensor star_pair_other_pin,
+    at::Tensor star_pair_a, at::Tensor star_pair_b) {
   CHECK_FLAT_CPU(init_pos);
   CHECK_EVEN(init_pos);
   CHECK_CONTIGUOUS(init_pos);
@@ -314,8 +318,10 @@ at::Tensor independent_set_matching_forward(
             flat_region_boxes_start, node2fence_region_map, flat_net2pin_map,
             flat_net2pin_start_map, pin2net_map, flat_node2pin_map,
             flat_node2pin_start_map, pin2node_map, pin_offset_x, pin_offset_y,
-            net_mask, xl, yl, xh, yh, site_width, row_height, num_bins_x,
-            num_bins_y, num_movable_nodes, num_terminal_NIs, num_filler_nodes);
+            net_mask, net_weights, xl, yl, xh, yh, site_width, row_height,
+            num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
+            num_filler_nodes, node_max_disp, flat_node2star_pair_start,
+            star_pair_self_pin, star_pair_other_pin, star_pair_a, star_pair_b);
         independentSetMatchingCPULauncher<scalar_t>(
             db, batch_size, set_size, max_iters, at::get_num_threads());
       });

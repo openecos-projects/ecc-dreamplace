@@ -13,6 +13,7 @@ from torch.autograd import Function
 import dreamplace.ops.independent_set_matching.independent_set_matching_cpp as independent_set_matching_cpp
 import dreamplace.ops.independent_set_matching.independent_set_matching_sequential_cpp as independent_set_matching_sequential_cpp
 import dreamplace.configure as configure
+from dreamplace.ops.utility.star_pairs import scale_star_pairs, unpack_star_pairs_for_cpp
 if configure.compile_configurations["CUDA_FOUND"] == "TRUE":
     import dreamplace.ops.independent_set_matching.independent_set_matching_cuda as independent_set_matching_cuda
 
@@ -32,7 +33,17 @@ class IndependentSetMatchingFunction(Function):
                 pin_offset_x, pin_offset_y, net_mask, xl, yl, xh, yh,
                 site_width, row_height, num_bins_x, num_bins_y,
                 num_movable_nodes, num_terminal_NIs, num_filler_nodes,
-                batch_size, set_size, max_iters, algorithm):
+                batch_size, set_size, max_iters, algorithm, net_weights=None,
+                node_max_disp=None, star_pairs=None):
+        if net_weights is None:
+            weights_arg = pos.new_empty(0)
+        else:
+            weights_arg = net_weights.to(dtype=pos.dtype, device=pos.device).contiguous()
+        if node_max_disp is None:
+            max_disp_arg = pos.new_empty(0)
+        else:
+            max_disp_arg = node_max_disp.to(dtype=pos.dtype, device=pos.device).contiguous()
+        sp_start, sp_self, sp_other, sp_a, sp_b = unpack_star_pairs_for_cpp(pos, star_pairs)
         if pos.is_cuda:
             output = independent_set_matching_cuda.independent_set_matching(
                 pos.view(pos.numel()), node_size_x, node_size_y,
@@ -42,7 +53,8 @@ class IndependentSetMatchingFunction(Function):
                 flat_node2pin_start_map, pin2node_map, pin_offset_x,
                 pin_offset_y, net_mask, xl, yl, xh, yh, site_width, row_height,
                 num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
-                num_filler_nodes, batch_size, set_size, max_iters)
+                num_filler_nodes, batch_size, set_size, max_iters, weights_arg,
+                max_disp_arg)
         elif algorithm == 'sequential':
             output = independent_set_matching_sequential_cpp.independent_set_matching(
                 pos.view(pos.numel()), node_size_x, node_size_y,
@@ -52,7 +64,8 @@ class IndependentSetMatchingFunction(Function):
                 flat_node2pin_start_map, pin2node_map, pin_offset_x,
                 pin_offset_y, net_mask, xl, yl, xh, yh, site_width, row_height,
                 num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
-                num_filler_nodes, batch_size, set_size, max_iters)
+                num_filler_nodes, batch_size, set_size, max_iters, weights_arg,
+                max_disp_arg, sp_start, sp_self, sp_other, sp_a, sp_b)
         else:
             output = independent_set_matching_cpp.independent_set_matching(
                 pos.view(pos.numel()), node_size_x, node_size_y,
@@ -62,7 +75,8 @@ class IndependentSetMatchingFunction(Function):
                 flat_node2pin_start_map, pin2node_map, pin_offset_x,
                 pin_offset_y, net_mask, xl, yl, xh, yh, site_width, row_height,
                 num_bins_x, num_bins_y, num_movable_nodes, num_terminal_NIs,
-                num_filler_nodes, batch_size, set_size, max_iters)
+                num_filler_nodes, batch_size, set_size, max_iters, weights_arg,
+                max_disp_arg, sp_start, sp_self, sp_other, sp_a, sp_b)
         return output
 
 
@@ -98,7 +112,9 @@ class IndependentSetMatching(object):
                  batch_size,
                  set_size,
                  max_iters,
-                 algorithm="concurrent"):
+                 algorithm="concurrent",
+                 net_weights=None,
+                 node_max_disp=None):
         super(IndependentSetMatching, self).__init__()
         self.node_size_x = node_size_x
         self.node_size_y = node_size_y
@@ -129,11 +145,17 @@ class IndependentSetMatching(object):
         self.set_size = set_size
         self.max_iters = max_iters
         self.algorithm = algorithm
+        self.net_weights = net_weights
+        self.node_max_disp = node_max_disp
 
-    def __call__(self, pos, scale_factor=1.0):
+    def __call__(self, pos, scale_factor=1.0, net_weights=None, node_max_disp=None, star_pairs=None):
         """ the coordinate system may need to be scaled 
         """
         with torch.no_grad():
+            effective_node_max_disp = (
+                self.node_max_disp if node_max_disp is None else node_max_disp
+            )
+            scaled_star_pairs = star_pairs
             # scale to integer system 
             if scale_factor != 1.0:
                 inv_scale_factor = 1.0 / scale_factor 
@@ -150,6 +172,13 @@ class IndependentSetMatching(object):
                 self.yh = round(self.yh * inv_scale_factor)
                 self.site_width = round(self.site_width * inv_scale_factor)
                 self.row_height = round(self.row_height * inv_scale_factor)
+                if effective_node_max_disp is not None:
+                    effective_node_max_disp = torch.where(
+                        effective_node_max_disp >= 0,
+                        effective_node_max_disp * inv_scale_factor,
+                        effective_node_max_disp,
+                    )
+                scaled_star_pairs = scale_star_pairs(scaled_star_pairs, scale_factor)
 
             out = IndependentSetMatchingFunction.forward(
                 pos,
@@ -181,7 +210,10 @@ class IndependentSetMatching(object):
                 batch_size=self.batch_size,
                 set_size=self.set_size,
                 max_iters=self.max_iters,
-                algorithm=self.algorithm)
+                algorithm=self.algorithm,
+                net_weights=(self.net_weights if net_weights is None else net_weights),
+                node_max_disp=effective_node_max_disp,
+                star_pairs=scaled_star_pairs)
 
             # scale back 
             if scale_factor != 1.0:

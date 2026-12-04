@@ -14,6 +14,8 @@ struct DetailedPlaceCPUDBCostMatrixConstruction
     std::vector<T> node_size_y; 
     std::vector<T> x; 
     std::vector<T> y; 
+    std::vector<T> init_x; 
+    std::vector<T> init_y; 
 
     std::vector<int> flat_net2pin_map; 
     std::vector<int> flat_net2pin_start_map; 
@@ -24,6 +26,27 @@ struct DetailedPlaceCPUDBCostMatrixConstruction
     std::vector<T> pin_offset_x; 
     std::vector<T> pin_offset_y; 
     std::vector<unsigned char> net_mask; 
+    std::vector<T> net_weights; 
+    std::vector<T> node_max_disp; 
+
+    inline T net_weight(int net_id) const
+    {
+        return net_weights.empty() ? (T)1 : net_weights[net_id];
+    }
+    inline bool within_displacement(int node_id, T target_x, T target_y) const
+    {
+        if (node_max_disp.empty())
+        {
+            return true;
+        }
+        T limit = node_max_disp[node_id];
+        if (limit < (T)0)
+        {
+            return true;
+        }
+        return (std::abs(target_x - init_x[node_id]) +
+                std::abs(target_y - init_y[node_id])) <= limit;
+    }
 
     T xl, yl, xh, yh; 
     int num_nodes; 
@@ -68,6 +91,10 @@ void cost_matrix_construction_cuda2cpu(const DetailedPlaceDBType& db, Independen
     checkCUDA(cudaMemcpy(host_db.x.data(), db.x, sizeof(T)*db.num_nodes, cudaMemcpyDeviceToHost));
     host_db.y.resize(db.num_nodes);
     checkCUDA(cudaMemcpy(host_db.y.data(), db.y, sizeof(T)*db.num_nodes, cudaMemcpyDeviceToHost));
+    host_db.init_x.resize(db.num_nodes);
+    checkCUDA(cudaMemcpy(host_db.init_x.data(), db.init_x, sizeof(T)*db.num_nodes, cudaMemcpyDeviceToHost));
+    host_db.init_y.resize(db.num_nodes);
+    checkCUDA(cudaMemcpy(host_db.init_y.data(), db.init_y, sizeof(T)*db.num_nodes, cudaMemcpyDeviceToHost));
     host_db.flat_net2pin_map.resize(db.num_pins);
     checkCUDA(cudaMemcpy(host_db.flat_net2pin_map.data(), db.flat_net2pin_map, sizeof(int)*db.num_pins, cudaMemcpyDeviceToHost));
     host_db.flat_net2pin_start_map.resize(db.num_nets+1); 
@@ -86,6 +113,16 @@ void cost_matrix_construction_cuda2cpu(const DetailedPlaceDBType& db, Independen
     checkCUDA(cudaMemcpy(host_db.pin_offset_y.data(), db.pin_offset_y, sizeof(int)*db.num_pins, cudaMemcpyDeviceToHost));
     host_db.net_mask.resize(db.num_nets);
     checkCUDA(cudaMemcpy(host_db.net_mask.data(), db.net_mask, sizeof(unsigned char)*db.num_nets, cudaMemcpyDeviceToHost));
+    if (db.net_weights != nullptr)
+    {
+        host_db.net_weights.resize(db.num_nets);
+        checkCUDA(cudaMemcpy(host_db.net_weights.data(), db.net_weights, sizeof(T)*db.num_nets, cudaMemcpyDeviceToHost));
+    }
+    if (db.node_max_disp != nullptr)
+    {
+        host_db.node_max_disp.resize(db.num_movable_nodes);
+        checkCUDA(cudaMemcpy(host_db.node_max_disp.data(), db.node_max_disp, sizeof(T)*db.num_movable_nodes, cudaMemcpyDeviceToHost));
+    }
 
     host_state.large_number = state.large_number; 
     host_state.spaces.resize(db.num_movable_nodes); 

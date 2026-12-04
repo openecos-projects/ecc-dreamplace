@@ -10,6 +10,36 @@
 
 DREAMPLACE_BEGIN_NAMESPACE
 
+/// @brief compute an upper-bound infeasible cost strictly exceeding any feasible cell cost
+template <typename DetailedPlaceDBType>
+double compute_ism_large_number(const DetailedPlaceDBType& db, int set_size) {
+  double max_net_weight = 1.0;
+  if (db.net_weights != nullptr) {
+    for (int net_id = 0; net_id < db.num_nets; ++net_id) {
+      if (db.net_mask[net_id] && (double)db.net_weights[net_id] > max_net_weight) {
+        max_net_weight = (double)db.net_weights[net_id];
+      }
+    }
+  }
+  double max_dist = (double)(db.xh - db.xl + db.yh - db.yl);
+  double max_star_node_cost = 0.0;
+  if (db.has_star_pairs()) {
+    for (int node_id = 0; node_id < db.num_movable_nodes; ++node_id) {
+      double node_bound = 0.0;
+      for (int idx = db.flat_node2star_pair_start[node_id];
+           idx < db.flat_node2star_pair_start[node_id + 1]; ++idx) {
+        node_bound += (double)db.star_pair_a[idx] * max_dist +
+                      (double)db.star_pair_b[idx] * max_dist * max_dist;
+      }
+      if (node_bound > max_star_node_cost) {
+        max_star_node_cost = node_bound;
+      }
+    }
+  }
+  return max_dist * max_net_weight * std::max(set_size, 64) +
+         max_star_node_cost * 2.0;
+}
+
 /// construct a NxN cost matrix 
 /// row indices are for cells 
 /// column indices are for locations 
@@ -41,7 +71,7 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
             box.yl = db.yh;
             box.xh = db.xl;
             box.yh = db.yl;
-            if (db.net_mask[net_id])
+            if (db.active_net(net_id))
             {
                 for (int net2pin_id = db.flat_net2pin_start_map[net_id]; net2pin_id < db.flat_net2pin_start_map[net_id+1]; ++net2pin_id)
                 {
@@ -64,16 +94,17 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
             int pos_id = independent_set[j]; 
             T target_x = db.x[pos_id]; 
             T target_y = db.y[pos_id]; 
-            T target_hpwl = 0; 
+            double target_hpwl = 0.0; 
 
             auto const& target_space = state.spaces[pos_id];
             if (adjust_pos(target_x, node_width, target_space))
             {
                 //adjust_pos(target_x, db.node_size_x[pos_id], target_space);
-                // consider FENCE region 
-                if (db.num_regions && !db.inside_fence(node_id, target_x, target_y))
+                // consider FENCE region and displacement limit
+                if ((db.num_regions && !db.inside_fence(node_id, target_x, target_y)) ||
+                    !db.within_displacement(node_id, target_x, target_y))
                 {
-                    target_hpwl = state.large_number; 
+                    target_hpwl = (double)state.large_number; 
                 }
                 else 
                 {
@@ -83,7 +114,7 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
                         int node_pin_id = db.flat_node2pin_map[node2pin_id];
                         int net_id = db.pin2net_map[node_pin_id];
                         const Box<T>& box = bboxes[idx];
-                        if (db.net_mask[net_id])
+                        if (db.active_net(net_id))
                         {
                             T xxl = target_x;
                             T yyl = target_y;
@@ -91,24 +122,30 @@ void cost_matrix_construction(const DetailedPlaceDBType& db, IndependentSetMatch
                             T bxh = std::max(box.xh, xxl+db.pin_offset_x[node_pin_id]);
                             T byl = std::min(box.yl, yyl+db.pin_offset_y[node_pin_id]);
                             T byh = std::max(box.yh, yyl+db.pin_offset_y[node_pin_id]);
-                            target_hpwl += (bxh-bxl) + (byh-byl); 
+                            target_hpwl += (double)db.net_weight(net_id) * ((double)(bxh-bxl) + (double)(byh-byl)); 
                         }
+                    }
+                    if (db.has_star_pairs())
+                    {
+                        target_hpwl += db.compute_node_star_pair_cost(node_id, target_x, target_y);
                     }
                 }
             }
             else 
             {
                 //dreamplaceAssertMsg(node_id != pos_id, "node %d, pos %d", node_id, pos_id);
-                target_hpwl = state.large_number; 
+                target_hpwl = (double)state.large_number; 
             }
 
+            using CostType = typename std::decay<decltype(cost_matrix[0])>::type;
+            CostType rounded_cost = static_cast<CostType>(std::llround(target_hpwl));
             if (!major) // row major 
             {
-                cost_matrix[independent_set.size()*k + j] = target_hpwl; 
+                cost_matrix[independent_set.size()*k + j] = rounded_cost; 
             }
             else // column major 
             {
-                cost_matrix[independent_set.size()*j + k] = target_hpwl; 
+                cost_matrix[independent_set.size()*j + k] = rounded_cost; 
             }
         }
     }

@@ -51,6 +51,7 @@ import dreamplace.ops.independent_set_matching.independent_set_matching as indep
 import dreamplace.ops.pin_weight_sum.pin_weight_sum as pws
 import dreamplace.ops.irt_egr.irt_egr as irt_egr
 import dreamplace.ops.m2_legalize.m2_rail_legalization as m2_rail_legalization
+from dreamplace.row_gap_blockage import row_gap_blockages
 # import dreamplace.ops.pin_weight_sum.pin_weight_sum as pws
 # import dreamplace.ops.timing.timing as timingimport
 import dreamplace.ops.steiner_topo.steiner_topo as steiner_topo
@@ -2125,14 +2126,21 @@ class BasicPlace(nn.Module):
         @param data_collections a collection of all data and variables required for constructing the ops
         @param device cpu or cuda
         """
+        gaps = row_gap_blockages(placedb, data_collections)
+        check = self._legality_check(placedb, data_collections, gaps)
+        return check if gaps is None else (lambda pos: check(gaps.extend(pos)))
+
+    def _legality_check(self, placedb, data_collections, gaps):
+        """Legality check in the layout of ``gaps`` (row-gap blockages as fixed nodes), or native positions."""
+        sizes = data_collections if gaps is None else gaps
         return legality_check.LegalityCheck(
-            node_size_x=data_collections.node_size_x,
-            node_size_y=data_collections.node_size_y,
+            node_size_x=sizes.node_size_x,
+            node_size_y=sizes.node_size_y,
             flat_region_boxes=data_collections.flat_region_boxes,
             flat_region_boxes_start=data_collections.flat_region_boxes_start,
-            node2fence_region_map=data_collections.node2fence_region_map,
+            node2fence_region_map=sizes.node2fence_region_map,
             fp_info=data_collections.fp_info,
-            num_terminals=placedb.num_terminals,
+            num_terminals=placedb.num_terminals if gaps is None else gaps.num_terminals,
             num_movable_nodes=placedb.num_movable_nodes,
         )
 
@@ -2587,7 +2595,7 @@ class BasicPlace(nn.Module):
             algorithm='concurrent')
 
         # wirelength for position
-        def build_detailed_placement_op(pos):
+        def build_detailed_placement_op(pos, net_weights=None, node_max_disp=None, net_weights_fn=None):
             logging.info("Start ABCDPlace for refinement")
 
             if placedb.num_movable_nodes < 2:
@@ -2629,24 +2637,65 @@ class BasicPlace(nn.Module):
                 logging.info("Use scale factor %g (1/%d) for detailed placement" %
                              (scale_factor, target_inv_scale_factor))
 
-            for i in range(1):
-                pos1 = kr(pos1, scale_factor)
+            def _resolve_guidance(cur_pos, stage_label):
+                if net_weights_fn is not None:
+                    res = net_weights_fn(cur_pos, stage_label)
+                    if isinstance(res, tuple):
+                        if len(res) >= 3:
+                            return res[0], res[1], res[2]
+                        return res[0], res[1], None
+                    return res, node_max_disp, None
+                return net_weights, node_max_disp, None
+
+            num_dp_iters = max(1, int(getattr(params, "detailed_place_iters", 1) or 1))
+            for i in range(num_dp_iters):
+                cur_weights, cur_max_disp, cur_star_pairs = _resolve_guidance(
+                    pos1, f"iter{i}_pre_kr_ism"
+                )
+                pos1 = kr(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("K-Reorder legal flag = %d" % (legal))
                 if not legal:
                     return pos1
-                pos1 = ism(pos1, scale_factor)
+                pos1 = ism(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("Independent set matching legal flag = %d" %
                              (legal))
                 if not legal:
                     return pos1
-                pos1 = gs(pos1, scale_factor)
+                cur_weights, cur_max_disp, cur_star_pairs = _resolve_guidance(
+                    pos1, f"iter{i}_pre_gs_kr"
+                )
+                pos1 = gs(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("Global swap legal flag = %d" % (legal))
                 if not legal:
                     return pos1
-                pos1 = kr(pos1, scale_factor)
+                pos1 = kr(
+                    pos1,
+                    scale_factor,
+                    net_weights=cur_weights,
+                    node_max_disp=cur_max_disp,
+                    star_pairs=cur_star_pairs,
+                )
                 legal = self.op_collections.legality_check_op(pos1)
                 logging.info("K-Reorder legal flag = %d" % (legal))
                 if not legal:

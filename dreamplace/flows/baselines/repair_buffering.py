@@ -593,6 +593,7 @@ class HandoffTransactionContext:
     failure_payload: Callable
     restart_after_sync: Callable
     restart_policy: Callable
+    resume_placement: Callable
 
 
 def execute_openroad_handoff_transaction(
@@ -703,7 +704,7 @@ def execute_openroad_handoff_transaction(
             mutation_result.get("post_snapshot_fingerprint"),
         )
         try:
-            return rebuild_result(params, placedb)
+            return context.resume_placement(rebuild_result, params, placedb)
         except Exception as exc:
             if session.status == "active":
                 session.fail_handoff_start(

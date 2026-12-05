@@ -179,6 +179,7 @@ def finalize_discrete_window(
         terminal_params.result_dir = stem + "_terminal"
         os.makedirs(terminal_params.result_dir, exist_ok=True)
         new_placer = NonLinearPlace.NonLinearPlace(terminal_params, placedb, None)
+        new_placer.eval_telemetry = getattr(engine.placer, "eval_telemetry", None)
         engine.placer = new_placer
         engine.rsmt, engine.hpwl, engine.metrics = new_placer(terminal_params, placedb)
         if not new_placer.op_collections.legality_check_op(new_placer.pos[0]):

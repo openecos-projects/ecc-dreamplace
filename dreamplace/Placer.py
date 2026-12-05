@@ -137,6 +137,10 @@ def seed_all(seed, deterministic=False):
             torch.use_deterministic_algorithms(deterministic)
 
 
+class _PlacementPruned(Exception):
+    """Unwind placement flows before they can materialize a pruned result."""
+
+
 class PlacementEngine:
     """
     @brief Top API to run the entire placement flow.
@@ -475,6 +479,7 @@ class PlacementEngine:
             raise RuntimeError(
                 "timing_opt_flag is no longer supported because OpenTimer integration has been removed"
             )
+        telemetry = getattr(self, "_eval_telemetry", None)
         if not reuse_existing or self.placer is None:
             timer = None
             midplace = getattr(self, "midplace_repair", None)
@@ -484,14 +489,21 @@ class PlacementEngine:
                 self.placer = midplace.build_placer(
                     lambda: NonLinearPlace.NonLinearPlace(self.params, self.placedb, timer)
                 )
+            if telemetry is not None:
+                self.placer.eval_telemetry = telemetry
             logging.info(
                 "non-linear placement initialization takes %.2f seconds"
                 % (time.time() - tt)
             )
-        self.rsmt, self.hpwl, self.metrics = self.placer(
-            self.params, self.placedb)
+        try:
+            self.rsmt, self.hpwl, self.metrics = self.placer(self.params, self.placedb)
+        finally:
+            self._eval_telemetry = getattr(self.placer, "eval_telemetry", telemetry)
         logging.info("non-linear placement takes %.2f seconds" %
                      (time.time() - tt))
+        summary = getattr(self.placer, "last_placement_debug_summary", None)
+        if summary and summary.get("status") == "pruned":
+            raise _PlacementPruned(summary)
 
     def _post_commit_control_result(self):
         metrics = self.metrics
@@ -2965,6 +2977,13 @@ class PlacementEngine:
         # self.placedb.write(self.params, self.gp_out_file)
 
     def run(self):
+        try:
+            return self._run()
+        except _PlacementPruned as exc:
+            self.last_run_result = exc.args[0]
+            return self.last_run_result
+
+    def _run(self):
         # run entire placement flow
         print('read verilog done')
         # self.placedb = PlaceDB(engine_data_ieda)

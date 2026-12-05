@@ -19,7 +19,10 @@ import copy
 import matplotlib.pyplot as plt
 import inspect
 import hashlib
+import math
 from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
 from dreamplace.flows.baselines import (
     sizing_dynamics as sizing_dynamics_policy,
     sizing_dynamics as continuous_early_stop,
@@ -104,6 +107,160 @@ except ImportError:
 
 _AIMP_TRUE_VALUES = {"1", "true", "yes", "on"}
 _AIMP_FALSE_VALUES = {"0", "false", "no", "off"}
+
+
+class _EvalTelemetry:
+    """Standalone wire writer shared by global placement and its legalizer."""
+
+    def __init__(self, params):
+        self.path = Path(params.eval_telemetry_path)
+        self.control_path = getattr(params, "eval_control_path", None)
+        self.attempt_id = params.eval_attempt_id
+        self.step = getattr(params, "eval_step", "placement")
+        self.interval = max(1, int(getattr(params, "eval_telemetry_interval", 20)))
+        self.milestones = set(getattr(params, "eval_rudy_milestones", (0.5, 0.3, 0.15)))
+        self.started = time.monotonic()
+        self.seq = 0
+        self.last_f1 = None
+        self.final_gp = {}
+        self.rudy = {}
+
+    def prune_requested(self):
+        if not self.control_path or not os.path.exists(self.control_path):
+            return False
+        try:
+            signal = json.loads(Path(self.control_path).read_bytes())
+        except (OSError, ValueError):
+            return False
+        return (
+            isinstance(signal, dict)
+            and signal.get("attempt_id") == self.attempt_id
+            and signal.get("action", "prune") == "prune"
+            and signal.get("schema_version", 1) == 1
+            and signal.get("requested_by") in ("agent", "live_guard", "user", "orchestrator")
+            and all(isinstance(signal.get(key), str) for key in
+                    ("requested_at_utc", "reason_code", "summary"))
+        )
+
+    @staticmethod
+    def _metrics(metric):
+        values = {}
+        for key, attr in (
+            ("hpwl_dbu", "hpwl"), ("overflow", "overflow"), ("max_density", "max_density"),
+            ("density_weight", "density_weight"), ("gamma", "gamma"),
+            ("wns_ns", "wns"), ("tns_ns", "tns"),
+        ):
+            value = getattr(metric, attr, None)
+            if torch.is_tensor(value):
+                value = value.detach().max().item() if value.numel() != 1 else value.item()
+            values[key] = value
+        return values
+
+    def _emit(self, fidelity, iteration, values, *, nonfinite=False, diverging=False, stagnating=False):
+        has_nan = nonfinite or any(
+            value is not None and not math.isfinite(value) for value in values.values()
+        )
+        event = {
+            "schema_version": 1,
+            "attempt_id": self.attempt_id,
+            "seq": self.seq,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "step": self.step,
+            "tool": "dreamplace",
+            "fidelity": fidelity,
+            "progress_unit": "iteration",
+            "progress_value": iteration,
+            "elapsed_sec": time.monotonic() - self.started,
+            "metrics": {
+                key: value if value is not None and math.isfinite(value) else None
+                for key, value in values.items()
+            },
+            "health_flags": {
+                "has_nan": has_nan,
+                "is_diverging": bool(diverging),
+                "is_stagnating": bool(stagnating),
+            },
+        }
+        try:
+            with self.path.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(event, allow_nan=False) + "\n")
+                stream.flush()
+        except OSError:
+            logging.warning("Could not write placement telemetry", exc_info=True)
+        else:
+            self.seq += 1
+
+    def global_step(
+        self, metric, route_map, pos, *, final=False, nonfinite=False,
+        diverging=False, overflow_history=(),
+    ):
+        iteration = metric.iteration
+        if final and self.last_f1 is metric:
+            return
+        sample_rudy = iteration % 100 == 0
+        if route_map is not None and self.milestones and metric.overflow is not None:
+            overflow = metric.overflow
+            if torch.is_tensor(overflow):
+                overflow = overflow.item() if overflow.numel() == 1 else overflow.detach().max().item()
+            crossed = {limit for limit in self.milestones if overflow <= limit}
+            self.milestones.difference_update(crossed)
+            sample_rudy = sample_rudy or bool(crossed)
+        if not (final or nonfinite or sample_rudy or iteration % self.interval == 0):
+            return
+        values = self._metrics(metric)
+        if route_map is not None and sample_rudy and not nonfinite:
+            try:
+                before = time.monotonic()
+                with torch.no_grad():
+                    grid = route_map(pos.detach()).detach().cpu()
+                    flat = grid.flatten()
+                    top, indices = flat.topk(min(3, flat.numel()))
+                    # The optimizer map has no verified physical capacity basis.
+                    rudy = {
+                        "rudy_raw_max": top[0].item(),
+                        "rudy_raw_p95": flat.quantile(0.95).item(),
+                        "rudy_max": None,
+                        "rudy_p95": None,
+                        "rudy_grid_x": grid.shape[0],
+                        "rudy_grid_y": grid.shape[1],
+                    }
+                    for rank, index in enumerate(indices.tolist(), start=1):
+                        x, y = divmod(index, grid.shape[1])
+                        rudy.update({
+                            f"rudy_top_{rank}_x": x,
+                            f"rudy_top_{rank}_y": y,
+                            f"rudy_top_{rank}_raw_demand": top[rank - 1].item(),
+                        })
+                    rudy["rudy_eval_ms"] = (time.monotonic() - before) * 1000
+                self.rudy = rudy
+                values.update(rudy)
+            except Exception:
+                logging.warning("Could not sample placement RUDY", exc_info=True)
+        self.last_f1 = metric
+        self.final_gp = values
+        recent = overflow_history[-15:]
+        stagnating = len(recent) == 15 and min(recent) > 0 and (
+            (max(recent) - min(recent)) / (sum(recent) / 15) < 0.001
+        )
+        self._emit(
+            "F1", iteration, values, nonfinite=nonfinite, diverging=diverging, stagnating=stagnating
+        )
+
+    def legalized(self, metric, displacement):
+        values = self._metrics(metric)
+        movable = displacement.get("movable_displacement_movable_count")
+        values.update(
+            final_gp_hpwl=self.final_gp.get("hpwl_dbu"),
+            legalized_hpwl=values["hpwl_dbu"],
+            legalization_displacement_ratio=(
+                displacement["movable_displacement_moved_count"] / movable if movable else None
+            ),
+            final_overflow=self.final_gp.get("overflow"),
+        )
+        for key in ("rudy_raw_max", "rudy_raw_p95", "rudy_max", "rudy_p95"):
+            values[key] = self.rudy.get(key)
+        iteration = self.last_f1.iteration if self.last_f1 is not None else metric.iteration
+        self._emit("F2", iteration, values)
 
 
 def _env_flag(name, default=False):
@@ -4056,7 +4213,9 @@ class NonLinearPlace(BasicPlace.BasicPlace):
 
     @classmethod
     def _should_skip_post_global_placement(cls, stop_reason, last_metric):
-        return should_skip_post_global_placement(stop_reason, last_metric)
+        return stop_reason == "evaluator_pruned" or should_skip_post_global_placement(
+            stop_reason, last_metric
+        )
 
     @staticmethod
     def _is_gradient_nan_assertion(exc):
@@ -4140,6 +4299,16 @@ class NonLinearPlace(BasicPlace.BasicPlace):
     def _build_handoff_command_failure_payload(self, handoff_result):
         return build_handoff_command_failure_payload(handoff_result)
 
+    def _resume_openroad_handoff_placement(self, placer, params, placedb):
+        telemetry = getattr(self, "eval_telemetry", None)
+        if telemetry is not None:
+            placer.eval_telemetry = telemetry
+        result = placer(params, placedb)
+        summary = getattr(placer, "last_placement_debug_summary", None)
+        if summary is not None:
+            self.last_placement_debug_summary = summary
+        return result
+
     def _execute_openroad_handoff_transaction(
         self, params, placedb, pos, run_event, trigger_decision, handoff_event, model=None,
     ):
@@ -4149,6 +4318,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             failure_payload=self._build_handoff_command_failure_payload,
             restart_after_sync=self._call_restart_after_topology_sync,
             restart_policy=self._handoff_restart_policy,
+            resume_placement=self._resume_openroad_handoff_placement,
         )
         return execute_openroad_handoff_transaction(
             context, params, placedb, pos, run_event, trigger_decision,
@@ -4217,6 +4387,9 @@ class NonLinearPlace(BasicPlace.BasicPlace):
         """
         from dreamplace.replay_capture import capture as capture_replay, due as replay_sample_due
 
+        eval_telemetry = getattr(self, "eval_telemetry", None)
+        if eval_telemetry is None and getattr(params, "eval_telemetry_path", None):
+            eval_telemetry = self.eval_telemetry = _EvalTelemetry(params)
         capture_replay(params, placedb, self.pos[0], "initial_working_state")
         self._validate_sizing_mode(params)
         self._write_backend_capability_artifact(params, placedb)
@@ -6056,13 +6229,32 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                     )
                                 stop_placement_reason = "gradient_nan"
                                 stop_placement = 1
+                                if eval_telemetry is not None and Lsub_metrics:
+                                    eval_telemetry.global_step(
+                                        Lsub_metrics[-1], None, self.pos[0], nonfinite=True
+                                    )
                                 logging.warning(
                                     "gradient contains NaN at iteration %s; stop global placement before OpenROAD handoff",
                                     iteration,
                                 )
                                 break
 
-                            if self._metric_has_nonfinite_value(cur_metric):
+                            nonfinite = self._metric_has_nonfinite_value(cur_metric)
+                            if eval_telemetry is not None:
+                                eval_telemetry.global_step(
+                                    cur_metric,
+                                    getattr(model.op_collections, "route_utilization_map_op", None),
+                                    self.pos[0],
+                                    nonfinite=nonfinite,
+                                    diverging=bool(stop_placement),
+                                    overflow_history=overflow_list,
+                                )
+                                if eval_telemetry.prune_requested():
+                                    eval_telemetry.global_step(cur_metric, None, self.pos[0], final=True)
+                                    stop_placement_reason = "evaluator_pruned"
+                                    stop_placement = 1
+                                    break
+                            if nonfinite:
                                 stop_placement_reason = "nonfinite_metric"
                                 stop_placement = 1
                                 logging.warning(
@@ -6205,6 +6397,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                         fatal_no_sizing_stop = stop_placement_reason in {
                             "gradient_nan",
                             "nonfinite_metric",
+                            "evaluator_pruned",
                         }
                         if pending_joint_topology_commit_result is not None or (
                             stop_placement == 1
@@ -6818,7 +7011,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                         and (
                             not full_placement_budget
                             or stop_placement_reason
-                            in {"gradient_nan", "nonfinite_metric"}
+                            in {"gradient_nan", "nonfinite_metric", "evaluator_pruned"}
                         )
                     ):
                         break
@@ -6858,6 +7051,18 @@ class NonLinearPlace(BasicPlace.BasicPlace):
 
                 # in case of divergence, use the best metric
                 last_metric = self._last_metric_from_metrics(all_metrics)
+                if stop_placement_reason == "evaluator_pruned":
+                    self._write_placement_debug_summary(
+                        params,
+                        iteration=iteration,
+                        optimizer_steps=iteration + 1,
+                        last_metric=last_metric,
+                        status="pruned",
+                        stop_reason=stop_placement_reason,
+                        entered_legalization=False,
+                        skipped_legalization_reason=stop_placement_reason,
+                    )
+                    return float("inf"), float("inf"), self._processed_global_place_metrics(all_metrics)
                 if pending_joint_topology_commit_result is not None:
                     break
                 # if (
@@ -7068,6 +7273,10 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             "density": [-1],
         }
         if params.global_place_flag:
+            if eval_telemetry is not None:
+                last_metric = self._last_metric_from_metrics(all_metrics)
+                if last_metric is not None:
+                    eval_telemetry.global_step(last_metric, None, self.pos[0], final=True)
             # dump global placement solution for legalization
             if params.dump_global_place_solution_flag:
                 self.dump(params, placedb, self.pos[0].cpu(
@@ -7393,6 +7602,22 @@ class NonLinearPlace(BasicPlace.BasicPlace):
 
         # legalization
         if params.legalize_flag:
+            if eval_telemetry is not None and eval_telemetry.prune_requested():
+                self._write_placement_debug_summary(
+                    params,
+                    iteration=iteration,
+                    optimizer_steps=0,
+                    last_metric=self._last_metric_from_metrics(all_metrics),
+                    status="pruned",
+                    stop_reason="evaluator_pruned",
+                    entered_legalization=False,
+                    skipped_legalization_reason="evaluator_pruned",
+                )
+                return (
+                    float("inf"),
+                    float("inf"),
+                    self._processed_global_place_metrics(all_metrics),
+                )
             if params.macro_place_flag:
                 tt = time.time()
                 routability_controller.before_legalization(
@@ -7492,6 +7717,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 iteration += 1
 
         if params.legalize_flag:
+            displacement_stats = {}
             skip_when_legal = (
                 not params.global_place_flag
                 and bool(int(getattr(params, "skip_legalize_if_legal_flag", 0) or 0))
@@ -7632,6 +7858,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                     params, placedb, iteration, all_metrics
                 )
                 self._restore_egr_padding()
+            if eval_telemetry is not None:
+                eval_telemetry.legalized(all_metrics[-1], displacement_stats)
 
         legalization_stage_metrics = copy.deepcopy(
             [metric for metric in self._flatten_metrics(all_metrics)[legalization_stage_start:] if metric is not None]

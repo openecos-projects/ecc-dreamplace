@@ -12,6 +12,7 @@ from dreamplace.flows.config.profiles import (
     SEGMENT_BUFFERING_DEFAULTS,
 )
 from dreamplace.flows.config.profiles import (
+    COARSE_GP_DEFAULTS as _COARSE_GP_DEFAULTS,
     FlowKind,
     INFLATION_S5B1_DEFAULTS,
     JOINT_DEFAULTS as _JOINT_DEFAULTS,
@@ -766,6 +767,16 @@ def apply_flow_defaults(params):
             _set_flow_default(params, name, value, force=force_defaults)
         for name, value in _mode_buffering_defaults(params):
             _set_flow_default(params, name, value, force=force_defaults)
+    if _param_enabled(params, "coarse_gp_only_flag"):
+        if flow_kind != FlowKind.PLACEMENT:
+            raise ValueError("coarse_gp_only_flag requires the placement flow")
+        explicit_stop = (
+            getattr(params, "stop_overflow", None)
+            if getattr(params, "_stop_overflow_explicit", False)
+            and not getattr(params, "_coarse_gp_stop_overflow_explicit", False)
+            else None
+        )
+        apply_coarse_gp_overrides(params, stop_overflow=explicit_stop)
     if _param_enabled(params, "timing_opt_enabled"):
         if flow_kind != FlowKind.PLACEMENT:
             raise ValueError("timing optimization requires the placement flow")
@@ -872,6 +883,28 @@ def apply_flow_defaults(params):
     validate_hold_configuration(params, flow_kind)
     params._flow_defaults_resolved = True
     return flow_kind
+
+
+def apply_coarse_gp_overrides(params, *, stop_overflow=None):
+    """Force pure-wirelength coarse-GP checkpoint settings onto *params*."""
+    raw_stop = (
+        stop_overflow
+        if stop_overflow is not None
+        else getattr(params, "coarse_gp_stop_overflow", 0.30)
+    )
+    try:
+        resolved_stop = float(raw_stop)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("coarse_gp_stop_overflow must be a float in (0, 1)") from exc
+    if not math.isfinite(resolved_stop) or not (0.0 < resolved_stop < 1.0):
+        raise ValueError("coarse_gp_stop_overflow must be a float in (0, 1)")
+
+    params.coarse_gp_only_flag = 1
+    params.coarse_gp_stop_overflow = resolved_stop
+    for name, value in _COARSE_GP_DEFAULTS:
+        setattr(params, name, copy.deepcopy(value))
+    params.stop_overflow = resolved_stop
+    return params
 
 
 def resolve_flow_config(config, *, explicit_keys=()):

@@ -57,6 +57,38 @@ PLACEMENT_RECIPE_DEFAULTS = (
 )
 
 
+COARSE_GP_DEFAULTS = (
+    ("flow_kind", FlowKind.PLACEMENT.value),
+    ("placement_sizing_mode", "place_only"),
+    ("global_place_flag", 1),
+    ("legalize_flag", 0),
+    ("detailed_place_flag", 0),
+    ("macro_only", 0),
+    ("macro_place_flag", 0),
+    ("enable_fillers", 0),
+    ("diff_timing_driven_placement", 0),
+    ("differentiable_timing_obj", 0),
+    ("with_sta", 0),
+    ("timing_opt_flag", 0),
+    ("timing_eval_flag", 0),
+    ("enable_net_weighting", 0),
+    ("pin2pin_net_weighting", 0),
+    ("timing_opt_enabled", 0),
+    ("inflation_s5b1_enabled", 0),
+    ("routability_opt_flag", 0),
+    ("l_shape_routability_flag", 0),
+    ("adjust_gpugr_area_flag", 0),
+    ("gpugr_final_eval_flag", 0),
+    ("get_congestion_map", 0),
+    ("repair_buffering_enable", False),
+    ("repair_buffering_midplace_enable", False),
+    ("buffering_continuous_relaxed_optimization", False),
+    ("buffering_segment_count_tns_gradient", False),
+    ("joint_segment_virtual_density_enabled", 0),
+    ("post_legalization_adaptive_padding_flag", 0),
+)
+
+
 TIMING_OBJECTIVE_DEFAULTS = (
     ("diff_timing_driven_placement", 1),
     ("differentiable_timing_obj", 1),

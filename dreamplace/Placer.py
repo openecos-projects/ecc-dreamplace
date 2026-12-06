@@ -3280,8 +3280,17 @@ class PlacementEngine:
                 "reason": "diff_sizing_terminal_gr_sta_disabled",
                 "terminal_gr_sta_enabled": False,
             }
+        if bool(getattr(self.params, "coarse_gp_only_flag", 0)):
+            final_ppa["coarse_gp_only"] = True
         self.last_run_result = final_ppa
         return final_ppa
+
+    def run_coarse_gp(self, *, stop_overflow=None):
+        """Execute pure-wirelength coarse global placement for mid-placement optimization."""
+        from dreamplace.flows.config.resolver import apply_coarse_gp_overrides
+
+        apply_coarse_gp_overrides(self.params, stop_overflow=stop_overflow)
+        return self.run()
 
     def run_diff_opt(self):
         """Execute the standalone placement-parasitic timing flow."""

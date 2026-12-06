@@ -527,6 +527,14 @@
         "description": "stopping criteria, consider stop when the overflow reaches to a ratio",
         "default": 0.1
     },
+    "coarse_gp_only_flag": {
+        "description": "whether to run pure-wirelength coarse global placement only and stop at coarse_gp_stop_overflow without legalization or detailed placement for external mid-placement optimization",
+        "default": 0
+    },
+    "coarse_gp_stop_overflow": {
+        "description": "target overflow threshold in (0, 1) when coarse_gp_only_flag is enabled",
+        "default": 0.3
+    },
     "dtype": {
         "description": "data type, float32 | float64",
         "default": "float32"

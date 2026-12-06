@@ -4956,7 +4956,12 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                     cur_metric.overflow[-1] < params.stop_overflow
                                     and cur_metric.hpwl > prev_metric.hpwl
                                 )
-                                or cur_metric.max_density[-1] < params.target_density
+                                or cur_metric.max_density[-1]
+                                < getattr(
+                                    placedb,
+                                    "effective_target_density",
+                                    params.target_density,
+                                )
                             ):
                                 logging.debug(
                                     "Lgamma stopping criteria: %d > 100 and (( %g < 0.1 and %g > %g ) or %g < 1.0)"

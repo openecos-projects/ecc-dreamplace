@@ -243,6 +243,16 @@ def _compute_enhanced_auto_adjust_bins(
     return new_num_bins_x, new_num_bins_y
 
 
+def resolve_effective_target_density(
+    configured_target_density, total_movable_node_area, total_space_area
+):
+    """Return (configured, padded_utilization, effective_target_density) without mutating params."""
+    configured = float(configured_target_density)
+    padded_utilization = float(total_movable_node_area) / float(total_space_area)
+    effective = max(configured, min(padded_utilization, 1.0))
+    return configured, padded_utilization, effective
+
+
 def compute_auto_bin_counts(movable_area, movable_count, target_density, width, height):
     """Use GPL's area and aspect-ratio rule within DreamPlace's 512-bin limit."""
     average_area = movable_area / movable_count
@@ -5389,13 +5399,28 @@ row height = %g, site width = %g
 
         self.total_movable_node_area = float(np.sum(
             self.node_size_x[:self.num_movable_nodes] * self.node_size_y[:self.num_movable_nodes]))
-        target_density = min(self.total_movable_node_area / self.total_space_area, 1.0)
-        if target_density > params.target_density:
-            logging.warn(
-                "target_density %g is smaller than utilization %g, ignored"
-                % (params.target_density, target_density)
+        (
+            self.configured_target_density,
+            self.padded_utilization,
+            self.effective_target_density,
+        ) = resolve_effective_target_density(
+            params.target_density,
+            self.total_movable_node_area,
+            self.total_space_area,
+        )
+        if self.effective_target_density > self.configured_target_density:
+            logging.warning(
+                "configured target_density %g is smaller than padded movable utilization %g "
+                "(cell_padding_x=%g, cell_padding_sites=%g, single_side=%s, total_space_area=%g); "
+                "using effective_target_density %g without mutating configured target_density",
+                self.configured_target_density,
+                self.padded_utilization,
+                getattr(params, "cell_padding_x", 0.0),
+                getattr(params, "cell_padding_sites", 0),
+                bool(getattr(params, "single_side_cell_padding_flag", 0)),
+                self.total_space_area,
+                self.effective_target_density,
             )
-            params.target_density = target_density
 
         # set number of bins
         if _is_enabled_param(getattr(params, "enhanced_auto_adjust_bins", 0)):
@@ -5418,16 +5443,17 @@ row height = %g, site width = %g
             num_bins_x, num_bins_y = compute_auto_bin_counts(
                 self.total_movable_node_area,
                 self.num_movable_nodes,
-                params.target_density,
+                self.effective_target_density,
                 self.xh - self.xl,
                 self.yh - self.yl,
             )
             logging.info(
                 "auto placement bins from padded movable area %g, movable nodes %d, "
-                "target density %g: %dx%d",
+                "effective target density %g (configured %g): %dx%d",
                 self.total_movable_node_area,
                 self.num_movable_nodes,
-                params.target_density,
+                self.effective_target_density,
+                self.configured_target_density,
                 num_bins_x,
                 num_bins_y,
             )
@@ -5503,17 +5529,24 @@ row height = %g, site width = %g
             #     )
             # )
 
-        utilization = self.total_movable_node_area / self.total_space_area
-        target_density = min(utilization, 1.0)
-        if target_density > params.target_density:
-            logging.warn(
-                "target_density %g is smaller than utilization %g, ignored"
-                % (params.target_density, target_density)
-            )
-            params.target_density = target_density
-        content += "utilization = %g, target_density = %g\n" % (
+        (
+            self.configured_target_density,
             utilization,
+            self.effective_target_density,
+        ) = resolve_effective_target_density(
             params.target_density,
+            self.total_movable_node_area,
+            self.total_space_area,
+        )
+        self.padded_utilization = utilization
+        content += (
+            "padded_utilization = %g, configured_target_density = %g, "
+            "effective_target_density = %g\n"
+            % (
+                utilization,
+                self.configured_target_density,
+                self.effective_target_density,
+            )
         )
 
         if utilization > MAX_MOVABLE_UTILIZATION:
@@ -5577,7 +5610,7 @@ row height = %g, site width = %g
                     total_movable_node_area_i,
                     num_movable_nodes_i,
                 ) = self.calc_num_filler_for_fence_region(
-                    i, self.node2fence_region_map, params.target_density
+                    i, self.node2fence_region_map, self.effective_target_density
                 )
                 self.num_movable_nodes_fence_region.append(num_movable_nodes_i)
                 self.num_filler_nodes_fence_region.append(num_filler_i)
@@ -5670,7 +5703,7 @@ row height = %g, site width = %g
                     placeable_area
                 )
                 self.total_filler_node_area = max(
-                    placeable_area * params.target_density
+                    placeable_area * self.effective_target_density
                     - self.total_movable_node_area,
                     0.0,
                 )

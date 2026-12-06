@@ -2840,11 +2840,16 @@ class PlacementEngine:
             dp_out_file = self.gp_out_file.replace(".gp.pl", "")
             # add target density constraint if provided
             target_density_cmd = ""
+            effective_target_density = getattr(
+                self.placedb,
+                "effective_target_density",
+                self.params.target_density,
+            )
             if (
-                self.params.target_density < 1.0
+                effective_target_density < 1.0
                 and not self.params.routability_opt_flag
             ):
-                target_density_cmd = " -util %f" % (self.params.target_density)
+                target_density_cmd = " -util %f" % (effective_target_density)
             cmd = "%s -aux %s -loadpl %s %s -out %s -noglobal %s" % (
                 self.params.detailed_place_engine,
                 self.params.aux_input,
@@ -3217,7 +3222,13 @@ class PlacementEngine:
             placement_stop_reason = debug_summary.get("stop_reason")
         if self.hpwl != float("inf") and placement_status == "ok":
             # self.save_placement()
-            self.density = float(self.params.target_density)
+            self.density = float(
+                getattr(
+                    self.placedb,
+                    "effective_target_density",
+                    self.params.target_density,
+                )
+            )
 
             if self.params.detailed_place_engine and os.path.exists(
                 self.params.detailed_place_engine

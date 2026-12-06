@@ -675,6 +675,7 @@ def _run_discrete_candidate_buffer_scheduler_impl(
     model,
     rounds,
     allow_existing_activation=False,
+    telemetry=None,
     incremental_gate=None,
     selection_fraction=None,
     round_budget_fn=None,
@@ -716,6 +717,8 @@ def _run_discrete_candidate_buffer_scheduler_impl(
     topology_refreshed = False
 
     for round_index in range(rounds):
+        if telemetry is not None:
+            telemetry.checkpoint()
         state = _assert_candidate_state(lane, require_zero=False)
         round_sel_fraction = selection_fraction
         round_cap = None
@@ -762,6 +765,7 @@ def _run_discrete_candidate_buffer_scheduler_impl(
                     model,
                     state,
                     snapshot_id=snapshot_id,
+                    **({"telemetry": telemetry} if telemetry is not None else {}),
                 )
             )
             loss = snapshot["loss"]
@@ -772,6 +776,12 @@ def _run_discrete_candidate_buffer_scheduler_impl(
             loss, metrics = lane.objective(model)
             objective_forward_ms = (time.perf_counter() - forward_started_at) * 1000.0
             snapshot = _objective_snapshot(model, loss, metrics)
+        if telemetry is not None:
+            telemetry.emit(
+                model, model.data_collections.pos[0], snapshot["wns"], snapshot["tns"],
+                progress=round_index + 1,
+            )
+            telemetry.checkpoint()
         snapshot_key = (
             float(snapshot["restore_score"]),
             float(snapshot.get("slew_violation") or 0.0)
@@ -803,6 +813,8 @@ def _run_discrete_candidate_buffer_scheduler_impl(
                 create_graph=False,
             )
             objective_grad_ms = (time.perf_counter() - gradient_started_at) * 1000.0
+        if telemetry is not None:
+            telemetry.checkpoint()
         scheduler_started_at = time.perf_counter()
 
         round_accepted_orig_nets = set()
@@ -985,6 +997,8 @@ def _run_discrete_candidate_buffer_scheduler_impl(
         }
         trace_rounds.append(record)
         iterations += 1
+        if telemetry is not None:
+            telemetry.checkpoint()
         if transition.accepted_count == 0:
             if gate_active and proposed_count > 0:
                 terminal_reason = "incremental_gate_no_improving_action"
@@ -995,9 +1009,10 @@ def _run_discrete_candidate_buffer_scheduler_impl(
                     else "no_positive_action"
                 )
             break
-        if transition.accepted_count > 0:
-            with torch.no_grad():
-                state.activation_param.copy_(transition.next_activations)
+        if telemetry is not None:
+            telemetry.checkpoint()
+        with torch.no_grad():
+            state.activation_param.copy_(transition.next_activations)
         state.validate_binary_()
         if gate_active and on_round_accepted is not None and round_dirty_nets:
             refresh_report = on_round_accepted(
@@ -1016,6 +1031,8 @@ def _run_discrete_candidate_buffer_scheduler_impl(
             best_activation = state.activation_param.detach().clone()
         pending_record = record
 
+    if telemetry is not None:
+        telemetry.checkpoint()
     _assert_candidate_state(lane, require_zero=False)
     if getattr(state, "is_typed_candidate", False):
         # The remaining activation is already a discrete state.  The
@@ -1027,6 +1044,8 @@ def _run_discrete_candidate_buffer_scheduler_impl(
         terminal_loss, terminal_metrics = lane.objective(model)
     terminal_forward_ms = (time.perf_counter() - terminal_started_at) * 1000.0
     terminal_snapshot = _objective_snapshot(model, terminal_loss, terminal_metrics)
+    if telemetry is not None:
+        telemetry.checkpoint()
     terminal_key = (
         float(terminal_snapshot["restore_score"]),
         float(terminal_snapshot.get("slew_violation") or 0.0)
@@ -1246,6 +1265,7 @@ def run_discrete_candidate_buffer_scheduler(
     model,
     rounds,
     allow_existing_activation=False,
+    telemetry=None,
     incremental_gate=None,
     selection_fraction=None,
     round_budget_fn=None,
@@ -1259,6 +1279,7 @@ def run_discrete_candidate_buffer_scheduler(
                 model=model,
                 rounds=rounds,
                 allow_existing_activation=allow_existing_activation,
+                telemetry=telemetry,
                 incremental_gate=incremental_gate,
                 selection_fraction=selection_fraction,
                 round_budget_fn=round_budget_fn,

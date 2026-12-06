@@ -1016,6 +1016,9 @@ class DiscreteTimingOwner:
         )
 
     def run_sizing(self, model, pos, geometry, capacity, *, action_mask=None):
+        telemetry = getattr(self, "eval_telemetry", None)
+        if telemetry is not None:
+            telemetry.checkpoint()
         data = self.data
         action_mask = timing_sizing_action_mask(self.params, action_mask)
         candidates = self.candidates.with_action_mask(action_mask)
@@ -1129,6 +1132,8 @@ class DiscreteTimingOwner:
         total_rounds = int(self.params.timing_opt_sizing_rounds)
         stop_reason = "max_rounds"
         for round_id in range(1, total_rounds + 1):
+            if telemetry is not None:
+                telemetry.checkpoint()
             has_next_round = round_id < total_rounds
             self.round_index += 1
             if self.action_mode == "lut_action" and action_context is None:
@@ -1175,6 +1180,8 @@ class DiscreteTimingOwner:
                         ),
                     }
                 )
+            if telemetry is not None:
+                telemetry.checkpoint()
             blocked_started_at = time.perf_counter()
             blocked = self.oscillation.blocked(
                 phase="timing",
@@ -1248,6 +1255,8 @@ class DiscreteTimingOwner:
                     ),
                 }
                 backward_ms.append((time.perf_counter() - started_at) * 1000.0)
+                if telemetry is not None:
+                    telemetry.checkpoint()
                 native_action_backward_used = native_action_backward_used or bool(
                     getattr(action_context, "native_action_backward_used", False)
                 )
@@ -1371,6 +1380,8 @@ class DiscreteTimingOwner:
                 summary,
             )
             select_ms.append((time.perf_counter() - select_started_at) * 1000.0)
+            if telemetry is not None:
+                telemetry.checkpoint()
             model._timing_geometry_cache = None
             if not summary["num_changed_instances"]:
                 fits_started_at = time.perf_counter()
@@ -1401,6 +1412,16 @@ class DiscreteTimingOwner:
                 if bool(getattr(self.params, "dump_sizing_round_actions_flag", False)):
                     round_record["actions"] = summary.get("selected_scores", ())
                 rounds.append(round_record)
+                if telemetry is not None:
+                    terms = round_record["objective_terms"]
+                    telemetry.emit(
+                        model,
+                        pos,
+                        terms["wns"],
+                        terms["tns"],
+                        progress=round_id,
+                    )
+                    telemetry.checkpoint()
                 stop_reason = "no_accepted_action"
                 break
             rows = summary["applied_instance_ids"]
@@ -1482,6 +1503,9 @@ class DiscreteTimingOwner:
             fits = self._fits(model, capacity)
             fits_ms.append((time.perf_counter() - fits_started_at) * 1000.0)
             step_terms = objective_snapshot(model, loss)
+            if telemetry is not None:
+                telemetry.emit(model, pos, step_terms["wns"], step_terms["tns"], progress=round_id)
+                telemetry.checkpoint()
             previous_terms = (
                 rounds[-1]["objective_terms"] if rounds else initial_objective
             )
@@ -1662,6 +1686,9 @@ class DiscreteTimingOwner:
         }
 
     def run_buffering(self, model, pos, capacity, *, geometry=None):
+        telemetry = getattr(self, "eval_telemetry", None)
+        if telemetry is not None:
+            telemetry.checkpoint()
         from dreamplace.flows.discrete.buffering_filter import IncrementalBufferingGate
         from dreamplace.ops.routability.cooptimization_area import SizingWindowGeometry
 
@@ -1687,11 +1714,11 @@ class DiscreteTimingOwner:
             activation_before = activation.detach().clone()
             requires_grad = activation.requires_grad
             activation.requires_grad_(requires_grad=True)
-            scheduler_kwargs = (
-                {"incremental_gate": incremental_gate}
-                if incremental_gate.check_available() is None
-                else {}
-            )
+            scheduler_kwargs = {}
+            if incremental_gate.check_available() is None:
+                scheduler_kwargs["incremental_gate"] = incremental_gate
+            if telemetry is not None:
+                scheduler_kwargs["telemetry"] = telemetry
             try:
                 loop_summary = run_discrete_candidate_buffer_scheduler(
                     lane=self.lane,
@@ -1748,6 +1775,8 @@ class DiscreteTimingOwner:
             loss = self._loss(model, pos)
             initial = float(loss.detach())
             initial_objective = objective_snapshot(model, loss)
+            if telemetry is not None:
+                telemetry.checkpoint()
             gradient = torch.autograd.grad(loss, state.z_param, allow_unused=False)[0]
             model._timing_geometry_cache = None
         finally:
@@ -1761,6 +1790,8 @@ class DiscreteTimingOwner:
             max_count=state.max_repeater_count,
             selection_fraction=float(self.params.buffering_route_b_selection_fraction),
         )
+        if telemetry is not None:
+            telemetry.checkpoint()
         filtered = incremental_gate.filter_segment_transition(state, before, transition)
         incremental_report = None
         if filtered is not None:
@@ -1770,6 +1801,8 @@ class DiscreteTimingOwner:
         else:
             accepted = 0
             for count in transition_backtracking_sizes(transition.accepted_count):
+                if telemetry is not None:
+                    telemetry.checkpoint()
                 trial = take_transition_prefix(transition, counts=before, selected_count=count)
                 with torch.no_grad():
                     state.z_param.copy_(trial.next_counts)
@@ -1787,6 +1820,15 @@ class DiscreteTimingOwner:
         with torch.no_grad():
             final_loss = self._loss(model, pos)
         final_objective = objective_snapshot(model, final_loss)
+        if telemetry is not None:
+            telemetry.emit(
+                model,
+                pos,
+                final_objective["wns"],
+                final_objective["tns"],
+                progress=1,
+            )
+            telemetry.checkpoint()
         result = {
             "initial_loss": initial,
             "final_loss": float(final_loss.detach()),

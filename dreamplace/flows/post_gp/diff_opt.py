@@ -16,6 +16,7 @@ from dreamplace.flows.discrete.buffer_commit import (
     supports_direct_buffer_commit,
 )
 from dreamplace.flows.discrete.owner import DiscreteTimingOwner
+from dreamplace.eval_telemetry import DiffTelemetry, EvaluatorPruned
 from dreamplace.flows.config.specs import TIMING_OPT_COEFFICIENT_FIELDS
 from dreamplace.ops.buffer_insertion.buffering_lane import _tensor_digest
 from dreamplace.flows.config.specs import DiffFlowSpec, parse_diff_opt_flows
@@ -45,6 +46,7 @@ class DiffOptController:
         *,
         lane=None,
         rebuild_runtime_fn=None,
+        telemetry=None,
     ):
         self.params = params
         self.placedb = placedb
@@ -61,6 +63,8 @@ class DiffOptController:
             refresh_candidates_after_sizing=True,
         )
         self.owner.lane = lane
+        self.telemetry = telemetry or DiffTelemetry(params, "diff_opt")
+        self.owner.eval_telemetry = self.telemetry
         self.owner.direct_commit_enabled = self.direct_commit_enabled
         self.direct_commit_records = []
         self.full_rebuild_count = 0
@@ -177,6 +181,8 @@ class DiffOptController:
         self.status = "active"
         trailing_committed_without_rebuild = False
         for phase_index, spec in enumerate(specs):
+            self.telemetry.checkpoint()
+            self.telemetry.phase = f"{spec.action}_{phase_index + 1}"
             phase_started_at = time.perf_counter()
             topology_refresh_start = int(
                 getattr(self.owner, "topology_refresh_count", 0)
@@ -236,12 +242,13 @@ class DiffOptController:
                     operation_started_at = time.perf_counter()
                     result = self.owner.run_buffering(model, pos, self.owner.capacity)
                     record_phase_stage("operation_ms", operation_started_at)
-
+            self.telemetry.checkpoint()
             result = dict(result or {})
             lane = self.owner.lane
             summarize = getattr(lane, "summarize", None)
             lane_summary = summarize() if callable(summarize) else None
 
+            geometry_was_published = False
             if self.direct_commit_enabled and spec.action == "bf":
                 accepted_count = int(result.get("accepted", 0) or 0)
                 result["cumulative_count"] = (
@@ -257,6 +264,7 @@ class DiffOptController:
                         reason=f"diff_opt_phase_{phase_index:03d}_bf",
                     )
                     clear_virtual_buffer_state(self.owner, model)
+                    self.telemetry.checkpoint()
                     commit_info = commit_buffer_request_to_ecc(
                         self.owner,
                         self.placedb,
@@ -294,11 +302,13 @@ class DiffOptController:
                         )
                         self.owner.lane = new_lane
                         self.owner.direct_commit_enabled = True
+                        self.owner.eval_telemetry = self.telemetry
                         self.owner.committed_buffer_count = prev_committed_count
                         self.owner.committed_buffer_records = prev_committed_records
                         self.owner.oscillation.restore(prev_osc_snapshot)
                         trailing_committed_without_rebuild = False
                         geometry_refresh = self.owner.publish_geometry(model)
+                        geometry_was_published = True
                         record_phase_stage("publish_geometry_ms", publish_started_at)
                     else:
                         trailing_committed_without_rebuild = True
@@ -311,6 +321,7 @@ class DiffOptController:
                     clear_virtual_buffer_state(self.owner, model)
                     publish_started_at = time.perf_counter()
                     geometry_refresh = self.owner.publish_geometry(model)
+                    geometry_was_published = True
                     record_phase_stage("publish_geometry_ms", publish_started_at)
             else:
                 trailing_committed_without_rebuild = False
@@ -325,9 +336,15 @@ class DiffOptController:
                     record_phase_stage("retain_ms", retain_started_at)
                 publish_started_at = time.perf_counter()
                 geometry_refresh = self.owner.publish_geometry(model)
+                geometry_was_published = True
                 record_phase_stage("publish_geometry_ms", publish_started_at)
             self.geometry_refresh_count += 1
             self.timing_refresh_count += 1
+            self.telemetry.checkpoint()
+            if geometry_was_published:
+                self.telemetry.after_geometry_refresh(
+                    model, pos, phase_index + 1
+                )
             if lane_summary is not None:
                 result["candidate_state"] = {
                     key: lane_summary.get(key)
@@ -423,6 +440,7 @@ class DiffOptController:
             self.trace.append(result)
             self.phase_count += 1
 
+        self.telemetry.checkpoint()
         if self.direct_commit_enabled and trailing_committed_without_rebuild:
             sizing_commit = self.direct_commit_records[-1]["sizing"]
             if self.owner.lane is None:
@@ -507,7 +525,7 @@ class DiffOptController:
         return summary
 
 
-def _build_diff_opt_runtime(engine, *, rebuild: bool = False):
+def _build_diff_opt_runtime(engine, *, rebuild: bool = False, telemetry=None):
     saved_flow_kind = getattr(engine.params, "flow_kind", None)
     saved_build_model_only = getattr(engine.params, "build_model_only", False)
     saved_relaxed_timing = bool(
@@ -523,12 +541,16 @@ def _build_diff_opt_runtime(engine, *, rebuild: bool = False):
         engine.placedb.cooptimization_geometry = None
         engine.placer = None
     try:
+        if telemetry is not None:
+            telemetry.checkpoint()
         engine.place()
     finally:
         engine.params.flow_kind = saved_flow_kind
         engine.params.build_model_only = saved_build_model_only
         if rebuild:
             engine.params.enable_relaxed_buffer_timing = saved_relaxed_timing
+    if telemetry is not None:
+        telemetry.checkpoint()
     model = getattr(engine.placer, "last_global_place_model", None)
     if model is None:
         raise RuntimeError("diff_opt did not construct a placement timing model")
@@ -540,6 +562,8 @@ def _build_diff_opt_runtime(engine, *, rebuild: bool = False):
         topology.freeze_topology()
     engine.params.flow_kind = "buffering"
     lane = engine.placer._build_buffering_lane(engine.params)
+    if telemetry is not None:
+        telemetry.checkpoint()
     return (
         model,
         engine.placer.data_collections.pos[0],
@@ -553,6 +577,16 @@ def _build_diff_opt_runtime(engine, *, rebuild: bool = False):
 def run_diff_opt(engine):
     """Run the explicit placement-parasitic diff_opt tuple flow."""
 
+    telemetry = DiffTelemetry(engine.params, "diff_opt")
+    try:
+        return _run_diff_opt(engine, telemetry)
+    except EvaluatorPruned as exc:
+        engine.last_run_result = exc.result()
+        return engine.last_run_result
+
+
+def _run_diff_opt(engine, telemetry):
+    telemetry.checkpoint()
     engine.setup_placedb()
     # diff_opt is a post-placement step.  Reject an unplaced/partially
     # initialized DEF before the timing topology path sees native garbage
@@ -584,7 +618,7 @@ def run_diff_opt(engine):
     if any(int(stage.get("iteration", 0) or 0) != 0 for stage in stages):
         raise ValueError("diff_opt flow requires zero GP iterations")
     model, pos, data, ops, refresh_topology, lane = _build_diff_opt_runtime(
-        engine, rebuild=False
+        engine, rebuild=False, telemetry=telemetry
     )
     controller = DiffOptController(
         engine.params,
@@ -593,7 +627,10 @@ def run_diff_opt(engine):
         ops,
         refresh_topology,
         lane=lane,
-        rebuild_runtime_fn=lambda: _build_diff_opt_runtime(engine, rebuild=True),
+        telemetry=telemetry,
+        rebuild_runtime_fn=lambda: _build_diff_opt_runtime(
+            engine, rebuild=True, telemetry=telemetry
+        ),
     )
     summary = controller.run(
         model,
@@ -610,6 +647,7 @@ def run_diff_opt(engine):
         "commit_request": request.to_summary(),
     }
     engine.placer.last_post_commit_control_result = control_result
+    telemetry.checkpoint()
     commit_result = engine._execute_pending_joint_buffer_commit(control_result)
     if isinstance(commit_result, dict) and commit_result.get("status") == "failed":
         engine.last_run_result = {

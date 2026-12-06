@@ -126,21 +126,9 @@ class _EvalTelemetry:
         self.rudy = {}
 
     def prune_requested(self):
-        if not self.control_path or not os.path.exists(self.control_path):
-            return False
-        try:
-            signal = json.loads(Path(self.control_path).read_bytes())
-        except (OSError, ValueError):
-            return False
-        return (
-            isinstance(signal, dict)
-            and signal.get("attempt_id") == self.attempt_id
-            and signal.get("action", "prune") == "prune"
-            and signal.get("schema_version", 1) == 1
-            and signal.get("requested_by") in ("agent", "live_guard", "user", "orchestrator")
-            and all(isinstance(signal.get(key), str) for key in
-                    ("requested_at_utc", "reason_code", "summary"))
-        )
+        from dreamplace.eval_telemetry import prune_requested
+
+        return prune_requested(self.control_path, self.attempt_id)
 
     @staticmethod
     def _metrics(metric):

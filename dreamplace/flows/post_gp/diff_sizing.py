@@ -9,6 +9,7 @@ from pathlib import Path
 from dreamplace.flows.config.specs import TimingCoefficients
 from dreamplace.flows.config.specs import DiffSizingFlowSpec, parse_diff_sizing_flows
 from dreamplace.flows.discrete.owner import DiscreteTimingOwner
+from dreamplace.eval_telemetry import DiffTelemetry, EvaluatorPruned
 from dreamplace.ops.routability.cooptimization_area import SizingWindowGeometry
 
 
@@ -129,11 +130,12 @@ def _build_timing_model(engine):
     return model
 
 
-def _legalize_and_measure(engine, params):
+def _legalize_and_measure(engine, params, telemetry=None):
     """Legalize the committed masters and refresh terminal timing."""
 
     from dreamplace.NonLinearPlace import NonLinearPlace
 
+    telemetry = telemetry or getattr(engine, "_eval_telemetry", None)
     terminal_params = copy.deepcopy(params)
     terminal_params.flow_kind = "placement"
     terminal_params.placement_sizing_mode = "place_only"
@@ -145,10 +147,13 @@ def _legalize_and_measure(engine, params):
     terminal_params.diff_timing_driven_placement = 0
     terminal_params.timing_opt_enabled = 0
     terminal_params.timing_action_gradient_mode = "off"
+    terminal_params.eval_telemetry_path = None
     terminal_params.timing_surrogate_mode = "lut_only"
     terminal_params.result_dir = str(Path(params.result_dir) / "terminal")
     Path(terminal_params.result_dir).mkdir(parents=True, exist_ok=True)
 
+    if telemetry is not None:
+        telemetry.checkpoint()
     engine.placedb.cooptimization_geometry = None
     placer = NonLinearPlace(terminal_params, engine.placedb, None)
     engine.placer = placer
@@ -163,9 +168,16 @@ def _legalize_and_measure(engine, params):
         )
     else:
         engine.rsmt, engine.hpwl, engine.metrics = placer(terminal_params, engine.placedb)
+        summary = getattr(placer, "last_placement_debug_summary", None)
+        if summary and summary.get("status") == "pruned":
+            raise EvaluatorPruned
         if not placer.op_collections.legality_check_op(placer.pos[0]):
             raise RuntimeError("diff_sizing terminal placement is not legal")
+    if telemetry is not None:
+        telemetry.checkpoint()
     _, _, engine.metrics = placer.run_sta_only(terminal_params, engine.placedb)
+    if telemetry is not None:
+        telemetry.terminal(placer)
     timing = engine.metrics["timing_stage_summary"]["sta"]
     if not all(math.isfinite(float(timing[key])) for key in ("wns", "tns")):
         raise RuntimeError("diff_sizing terminal STA produced non-finite WNS/TNS")
@@ -175,7 +187,7 @@ def _legalize_and_measure(engine, params):
 class DiffSizingController:
     """Run one fixed-budget sizing phase from the four-action backward."""
 
-    def __init__(self, params, placedb, data, ops, refresh_topology):
+    def __init__(self, params, placedb, data, ops, refresh_topology, *, telemetry=None):
         self.params = params
         self.placedb = placedb
         self.data = data
@@ -188,6 +200,8 @@ class DiffSizingController:
             refresh_topology,
             refresh_candidates_after_sizing=False,
         )
+        self.telemetry = telemetry or DiffTelemetry(params, "diff_sizing")
+        self.owner.eval_telemetry = self.telemetry
 
     def run(self, model, pos, phases):
         if isinstance(phases, int):
@@ -200,6 +214,8 @@ class DiffSizingController:
         all_rounds = []
         geometry = SizingWindowGeometry(self.data, self.placedb, pos)
         for index, spec in enumerate(phases, 1):
+            self.telemetry.checkpoint()
+            self.telemetry.phase = f"{spec.action}_{index}"
             previous_rounds = getattr(self.params, "timing_opt_sizing_rounds", None)
             previous_percent = getattr(
                 self.params,
@@ -240,6 +256,9 @@ class DiffSizingController:
                         self.owner.capacity,
                         action_mask=spec.action_mask,
                     )
+                    self.telemetry.checkpoint()
+                    if index < len(phases):
+                        self.telemetry.after_geometry_refresh(model, pos, index)
             finally:
                 if previous_rounds is None:
                     if hasattr(self.params, "timing_opt_sizing_rounds"):
@@ -290,7 +309,9 @@ class DiffSizingController:
         # Match the diff_opt phase boundary: publish the restored footprint
         # before the native master transaction so downstream geometry and
         # timing see the same state that produced ``sizing``.
+        self.telemetry.checkpoint()
         self.owner.publish_geometry(model)
+        self.telemetry.after_geometry_refresh(model, pos, len(phases))
         sizing_commit = self.owner.sync_native_sizing()
         return {
             "sizing": sizing,
@@ -346,6 +367,16 @@ def _write_summary(params, payload):
 def run_diff_sizing(engine):
     """Run standalone diff-sizing through the opt-in four-action controller."""
 
+    telemetry = DiffTelemetry(engine.params, "diff_sizing")
+    try:
+        return _run_diff_sizing(engine, telemetry)
+    except EvaluatorPruned as exc:
+        engine.last_run_result = exc.result()
+        return engine.last_run_result
+
+
+def _run_diff_sizing(engine, telemetry):
+    telemetry.checkpoint()
     started_at = time.perf_counter()
     params = engine.params
     phases = _validate_action_profile(params)
@@ -365,7 +396,9 @@ def run_diff_sizing(engine):
                 f"{timing_rc_mode.upper()} timing session"
             )
 
+        telemetry.checkpoint()
         model = _build_timing_model(engine)
+        telemetry.checkpoint()
         data = engine.placer.data_collections
         ops = engine.placer.op_collections
         pos = data.pos[0]
@@ -376,13 +409,26 @@ def run_diff_sizing(engine):
             ops,
             engine.placer._refresh_live_timing_topology,
         )
+        controller.telemetry = telemetry
+        if hasattr(controller, "owner"):
+            controller.owner.eval_telemetry = telemetry
         operation = controller.run(model, pos, phases)
+        telemetry.checkpoint()
         refresh = _sync_committed_sizing_inplace(
             engine,
             operation["sizing_commit"],
         )
 
-        terminal_timing = _legalize_and_measure(engine, params)
+        missing = object()
+        previous_telemetry = getattr(engine, "_eval_telemetry", missing)
+        engine._eval_telemetry = telemetry
+        try:
+            terminal_timing = _legalize_and_measure(engine, params)
+        finally:
+            if previous_telemetry is missing:
+                del engine._eval_telemetry
+            else:
+                engine._eval_telemetry = previous_telemetry
         params.timing_action_gradient_mode = "off"
         try:
             result = {
@@ -417,7 +463,9 @@ def run_diff_sizing(engine):
             ):
                 from dreamplace.flows.post_gp.rc_sizing import finalize_gr_sizing
 
+                telemetry.checkpoint()
                 final = finalize_gr_sizing(engine, result)
+                telemetry.checkpoint()
             else:
                 final = dict(result)
                 if timing_rc_mode == "placement":

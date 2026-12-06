@@ -8,7 +8,7 @@ import torch
 from .candidate_objective import objective_snapshot as _objective_snapshot
 
 
-def typed_candidate_objective_gradient(lane, model, state, *, snapshot_id):
+def typed_candidate_objective_gradient(lane, model, state, *, snapshot_id, telemetry=None):
     """Probe all typed masters through the existing candidate gradient path."""
 
     if not getattr(state, "is_typed_candidate", False):
@@ -48,6 +48,8 @@ def typed_candidate_objective_gradient(lane, model, state, *, snapshot_id):
     try:
         drive_types = [None] if shared else range(int(state.drive_type_count))
         for drive_type_id in drive_types:
+            if telemetry is not None:
+                telemetry.checkpoint()
             if shared:
                 state.begin_shared_gradient_probe()
             else:
@@ -62,6 +64,8 @@ def typed_candidate_objective_gradient(lane, model, state, *, snapshot_id):
             if state.activation_param.is_cuda:
                 torch.cuda.synchronize(state.activation_param.device)
             forward_ms = (time.perf_counter() - forward_started_at) * 1000.0
+            if telemetry is not None:
+                telemetry.checkpoint()
             backward_started_at = time.perf_counter()
             (gradient,) = torch.autograd.grad(
                 loss,

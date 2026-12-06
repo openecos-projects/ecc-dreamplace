@@ -82,3 +82,31 @@ def test_coarse_gp_disabled_preserves_production_placement_defaults():
     assert params.routability_opt_flag == 1
     assert params.legalize_flag == 1
     assert params.detailed_place_flag == 1
+
+
+def test_filter_non_authoritative_timing_arcs_handles_inout_multidriver():
+    import torch
+    from dreamplace.flows.gp.timing_arc_filters import (
+        filter_non_authoritative_timing_arcs,
+    )
+
+    # Net 0: normal driver=1 -> sinks 2, 3
+    # Net 1: bidirectional INOUT with authoritative driver=10, plus stray arcs from source=11
+    net2driver = torch.tensor([1, 10], dtype=torch.long)
+    arcs = torch.tensor(
+        [
+            [1, 2],
+            [1, 3],
+            [10, 12],
+            [11, 12],  # non-authoritative source
+            [10, 10],  # self-loop
+            [10, 12],  # duplicate sink
+            [10, 13],
+        ],
+        dtype=torch.long,
+    )
+    starts = torch.tensor([0, 2, 7], dtype=torch.long)
+
+    f_arcs, f_starts = filter_non_authoritative_timing_arcs(net2driver, arcs, starts)
+    assert f_starts.tolist() == [0, 2, 4]
+    assert f_arcs.tolist() == [[1, 2], [1, 3], [10, 12], [10, 13]]

@@ -150,6 +150,11 @@ def _filter_timing_arcs_by_net_degree(
     return filtered_arcs, filtered_starts
 
 
+from dreamplace.flows.gp.timing_arc_filters import (
+    filter_non_authoritative_timing_arcs as _filter_non_authoritative_timing_arcs,
+)
+
+
 class StarTdpRuntime:
     """Manages Star-Pin-Pair TDP snapshots, objective, curvature, and Nesterov transport."""
 
@@ -377,6 +382,11 @@ class StarTdpRuntime:
             net_arcs_start,
             data_collections,
             getattr(params, "ignore_net_degree", 100),
+        )
+        net_arcs, net_arcs_start = _filter_non_authoritative_timing_arcs(
+            net2driver,
+            net_arcs,
+            net_arcs_start,
         )
         self.star = StarPinPair(
             net2driver_pin_map=net2driver,

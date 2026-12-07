@@ -533,7 +533,7 @@
     },
     "coarse_gp_stop_overflow": {
         "description": "target overflow threshold in (0, 1) when coarse_gp_only_flag is enabled",
-        "default": 0.3
+        "default": 0.1
     },
     "dtype": {
         "description": "data type, float32 | float64",

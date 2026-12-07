@@ -43,6 +43,15 @@ def test_coarse_gp_only_flag_forces_pure_wl_checkpoint_settings():
     assert params.repair_buffering_midplace_enable is False
 
 
+def test_coarse_gp_default_stop_overflow_is_0_1():
+    params = Params()
+    params.fromJson({"flow_kind": "placement", "coarse_gp_only_flag": 1})
+    apply_flow_defaults(params)
+
+    assert params.coarse_gp_stop_overflow == pytest.approx(0.1)
+    assert params.stop_overflow == pytest.approx(0.1)
+
+
 def test_coarse_gp_respects_explicit_stop_overflow_when_coarse_threshold_unset():
     resolved = resolve_flow_config(
         {

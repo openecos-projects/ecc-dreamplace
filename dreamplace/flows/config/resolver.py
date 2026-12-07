@@ -890,7 +890,7 @@ def apply_coarse_gp_overrides(params, *, stop_overflow=None):
     raw_stop = (
         stop_overflow
         if stop_overflow is not None
-        else getattr(params, "coarse_gp_stop_overflow", 0.30)
+        else getattr(params, "coarse_gp_stop_overflow", 0.10)
     )
     try:
         resolved_stop = float(raw_stop)

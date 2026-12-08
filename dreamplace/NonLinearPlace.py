@@ -602,7 +602,10 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 )
 
     def _legalize_with_padding_fallback(self, params, placedb):
-        from dreamplace.cell_padding import set_active_cell_padding
+        from dreamplace.cell_padding import (
+            record_cell_padding_reduction,
+            set_active_cell_padding,
+        )
 
         check_op = getattr(self.op_collections, "legality_check_op", None)
         can_degrade = getattr(self, "_egr_padding_state", None) is None
@@ -640,6 +643,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 cur_pad,
                 next_pad,
             )
+            record_cell_padding_reduction(params, next_pad, "legalization")
             set_active_cell_padding(
                 params, placedb, self.data_collections, self.pos[0], next_pad
             )

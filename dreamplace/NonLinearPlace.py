@@ -7451,12 +7451,18 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 iteration += 1
 
         if params.legalize_flag:
-            skip_when_legal = (
+            # Pre-legalization probe: overlaps are expected before legalization runs.
+            check_op = self.op_collections.legality_check_op
+            skip_when_legal = False
+            if (
                 not params.global_place_flag
                 and bool(int(getattr(params, "skip_legalize_if_legal_flag", 0) or 0))
-                and self.op_collections.legality_check_op is not None
-                and bool(self.op_collections.legality_check_op(self.pos[0]))
-            )
+                and check_op is not None
+            ):
+                try:
+                    skip_when_legal = bool(check_op(self.pos[0], verbose=False))
+                except TypeError:
+                    skip_when_legal = bool(check_op(self.pos[0]))
             if skip_when_legal:
                 logging.info(
                     "Input placement is already legal under active cell widths; "

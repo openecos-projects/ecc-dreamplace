@@ -2128,7 +2128,7 @@ class BasicPlace(nn.Module):
         """
         gaps = row_gap_blockages(placedb, data_collections)
         check = self._legality_check(placedb, data_collections, gaps)
-        return check if gaps is None else (lambda pos: check(gaps.extend(pos)))
+        return check if gaps is None else (lambda pos, verbose=True: check(gaps.extend(pos), verbose=verbose))
 
     def _legality_check(self, placedb, data_collections, gaps):
         """Legality check in the layout of ``gaps`` (row-gap blockages as fixed nodes), or native positions."""

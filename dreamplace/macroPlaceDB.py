@@ -5831,6 +5831,8 @@ row height = %g, site width = %g
         from dreamplace.cell_padding import (
             cell_padding_sides,
             left_cell_padding_offset,
+            record_cell_padding_reduction,
+            record_requested_cell_padding,
         )
 
         padding_sites = int(getattr(params, "cell_padding_sites", 0) or 0)
@@ -5841,6 +5843,7 @@ row height = %g, site width = %g
         self.cell_padding_x = padding
         if padding <= 0:
             return
+        record_requested_cell_padding(params, requested_padding, self.site_width)
 
         pad_sides = cell_padding_sides(params)
         movable_slice = slice(0, self.num_movable_nodes)
@@ -5881,6 +5884,7 @@ row height = %g, site width = %g
                 self.cell_padding_x = padding
                 if float(self.site_width) > 0:
                     params.cell_padding_sites = int(round(padding / float(self.site_width)))
+                record_cell_padding_reduction(params, padding, "utilization")
 
         if padding == 0:
             logging.info(

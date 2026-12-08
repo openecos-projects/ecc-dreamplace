@@ -84,3 +84,15 @@ runs:
         cd /tmp
         "$repo_root/.venv/bin/python" \
           "$repo_root/tests/ops/routability_wheel_smoke.py"
+
+    - name: Test installed replay and repair transactions
+      shell: bash
+      run: |
+        uv pip install --python .venv/bin/python pytest
+        repo_root="$PWD"
+        cd /tmp
+        "$repo_root/.venv/bin/python" -m pytest -q --import-mode=importlib \
+          "$repo_root/tests/ops/replay_capture_unittest.py" \
+          "$repo_root/tests/ops/placeio_ecc/test_replay_transactions.py" \
+          "$repo_root/tests/ops/placeio_ecc/test_repair_design_commit.py" \
+          "$repo_root/tests/ops/placeio_ecc/test_refresh_fallback.py"

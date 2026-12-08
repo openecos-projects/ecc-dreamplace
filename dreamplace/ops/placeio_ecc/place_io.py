@@ -262,6 +262,9 @@ class PlaceIOFunction:
         summary["requested_count"] = len(node_ids)
         if bool(summary.get("ok")) and int(summary.get("accepted_count", 0) or 0) == len(node_ids):
             PlaceIOFunction._promote(raw_db, supports_apply_sizing=True)
+            from dreamplace.replay_capture import capture_native_backend
+
+            capture_native_backend(raw_db, "sizing_committed", summary)
         return summary
 
     @staticmethod
@@ -318,6 +321,9 @@ class PlaceIOFunction:
         summary["requested_count"] = len(node_ids)
         if bool(summary.get("ok")) and int(summary.get("accepted_count", 0) or 0) == len(node_ids):
             PlaceIOFunction._promote(raw_db, supports_apply_sizing=True)
+            from dreamplace.replay_capture import capture_native_backend
+
+            capture_native_backend(raw_db, "sizing_committed", summary)
         return summary
 
     @staticmethod
@@ -435,6 +441,9 @@ class PlaceIOFunction:
             else:
                 new_pydb, refresh_summary = refresh_python_timing_carrier(raw_db)
             raw_db.pydb = new_pydb
+            from dreamplace.replay_capture import capture_native_backend
+
+            capture_native_backend(raw_db, "topology_refresh_complete")
         return {
             "status": "committed",
             "sizing": dict(sizing_summary),
@@ -453,15 +462,19 @@ class PlaceIOFunction:
                 or rebuild_mode != "full_rebuild"
             ):
                 raise ValueError("Python timing carrier refresh requires full_rebuild")
-            return refresh_python_timing_carrier(raw_db)
+            result = refresh_python_timing_carrier(raw_db)
+        else:
+            from .refresh import RefreshController
 
-        from .refresh import RefreshController
+            result = RefreshController.refresh(
+                raw_db,
+                refresh_mode=refresh_mode,
+                rebuild_mode=rebuild_mode,
+            )
+        from dreamplace.replay_capture import capture_native_backend
 
-        return RefreshController.refresh(
-            raw_db,
-            refresh_mode=refresh_mode,
-            rebuild_mode=rebuild_mode,
-        )
+        capture_native_backend(raw_db, "topology_refresh_complete")
+        return result
 
 
 _DEFAULT_APPLY_SIZING = PlaceIOFunction.apply_sizing

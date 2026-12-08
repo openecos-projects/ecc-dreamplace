@@ -2175,7 +2175,10 @@ class BasicPlace(nn.Module):
 
         def build_macro_legalization_op(pos):
             logging.info("Start macro legalization")
-            return ml(pos.clone(), pos)
+            result = ml(pos.clone(), pos)
+            from dreamplace.replay_capture import capture
+            capture(params, placedb, result, "macro_legalizer_result")
+            return result
         return build_macro_legalization_op
 
     build_m2_soft_legalization = m2_rail_legalization.build_m2_soft_legalization
@@ -2201,6 +2204,8 @@ class BasicPlace(nn.Module):
         pos_gl_list = []
 
         def build_legalization_op(pos):
+            from dreamplace.replay_capture import capture
+
             for i in range(len(placedb.regions) + 1):
                 pos, pos_ml, pos_gl = legal_ops[i][0](pos)
                 pos_ml_list.append(pos_ml)
@@ -2213,6 +2218,7 @@ class BasicPlace(nn.Module):
                 # start abacus legalizer
                 for i in range(len(placedb.regions) + 1):
                     pos = legal_ops[i][1](pos, pos_ml_list[i], pos_gl_list[i])
+                capture(params, placedb, pos, "fence_abacus")
             return pos
 
         def build_individual_legalization_ops(pos, region_id):

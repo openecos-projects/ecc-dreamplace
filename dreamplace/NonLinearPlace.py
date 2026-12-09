@@ -113,7 +113,8 @@ class _EvalTelemetry:
     """Standalone wire writer shared by global placement and its legalizer."""
 
     def __init__(self, params):
-        self.path = Path(params.eval_telemetry_path)
+        raw_path = getattr(params, "eval_telemetry_path", None)
+        self.path = Path(raw_path) if raw_path else None
         self.control_path = getattr(params, "eval_control_path", None)
         self.attempt_id = params.eval_attempt_id
         self.step = getattr(params, "eval_step", "placement")
@@ -141,10 +142,14 @@ class _EvalTelemetry:
             value = getattr(metric, attr, None)
             if torch.is_tensor(value):
                 value = value.detach().max().item() if value.numel() != 1 else value.item()
+            if key in ("wns_ns", "tns_ns") and value is not None:
+                value /= 1000.0
             values[key] = value
         return values
 
     def _emit(self, fidelity, iteration, values, *, nonfinite=False, diverging=False, stagnating=False):
+        if self.path is None:
+            return
         has_nan = nonfinite or any(
             value is not None and not math.isfinite(value) for value in values.values()
         )
@@ -4376,7 +4381,10 @@ class NonLinearPlace(BasicPlace.BasicPlace):
         from dreamplace.replay_capture import capture as capture_replay, due as replay_sample_due
 
         eval_telemetry = getattr(self, "eval_telemetry", None)
-        if eval_telemetry is None and getattr(params, "eval_telemetry_path", None):
+        if eval_telemetry is None and (
+            getattr(params, "eval_telemetry_path", None)
+            or getattr(params, "eval_control_path", None)
+        ):
             eval_telemetry = self.eval_telemetry = _EvalTelemetry(params)
         capture_replay(params, placedb, self.pos[0], "initial_working_state")
         self._validate_sizing_mode(params)
@@ -7594,7 +7602,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 self._write_placement_debug_summary(
                     params,
                     iteration=iteration,
-                    optimizer_steps=0,
+                    optimizer_steps=(iteration + 1) if params.global_place_flag else 0,
                     last_metric=self._last_metric_from_metrics(all_metrics),
                     status="pruned",
                     stop_reason="evaluator_pruned",

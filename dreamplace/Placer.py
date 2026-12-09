@@ -50,6 +50,7 @@ top_root_dir = os.path.dirname(os.path.dirname(
 if top_root_dir not in sys.path:
     sys.path.append(top_root_dir)
 import dreamplace.configure as configure
+from dreamplace.eval_telemetry import EvaluatorPruned
 from dreamplace.Params import Params
 from dreamplace.macroPlaceDB import MacroPlaceDB as PlaceDB
 import dreamplace.NonLinearPlace as NonLinearPlace
@@ -137,8 +138,7 @@ def seed_all(seed, deterministic=False):
             torch.use_deterministic_algorithms(deterministic)
 
 
-class _PlacementPruned(Exception):
-    """Unwind placement flows before they can materialize a pruned result."""
+_PlacementPruned = EvaluatorPruned
 
 
 class PlacementEngine:
@@ -489,12 +489,16 @@ class PlacementEngine:
                 self.placer = midplace.build_placer(
                     lambda: NonLinearPlace.NonLinearPlace(self.params, self.placedb, timer)
                 )
-            if telemetry is not None:
-                self.placer.eval_telemetry = telemetry
             logging.info(
                 "non-linear placement initialization takes %.2f seconds"
                 % (time.time() - tt)
             )
+        if (
+            self.placer is not None
+            and telemetry is not None
+            and getattr(self.placer, "eval_telemetry", None) is None
+        ):
+            self.placer.eval_telemetry = telemetry
         try:
             self.rsmt, self.hpwl, self.metrics = self.placer(self.params, self.placedb)
         finally:
@@ -503,7 +507,7 @@ class PlacementEngine:
                      (time.time() - tt))
         summary = getattr(self.placer, "last_placement_debug_summary", None)
         if summary and summary.get("status") == "pruned":
-            raise _PlacementPruned(summary)
+            raise EvaluatorPruned(summary)
 
     def _post_commit_control_result(self):
         metrics = self.metrics
@@ -2979,8 +2983,8 @@ class PlacementEngine:
     def run(self):
         try:
             return self._run()
-        except _PlacementPruned as exc:
-            self.last_run_result = exc.args[0]
+        except EvaluatorPruned as exc:
+            self.last_run_result = exc.result()
             return self.last_run_result
 
     def _run(self):
@@ -3047,6 +3051,12 @@ class PlacementEngine:
             except MidplaceBoundedStop:
                 self.last_run_result = dict(self.midplace_repair.record)
                 return self.last_run_result
+            except EvaluatorPruned:
+                if self.midplace_repair is not None:
+                    self.midplace_repair.record.update(status="pruned", stop_reason="evaluator_pruned")
+                    if hasattr(self.midplace_repair, "write"):
+                        self.midplace_repair.write()
+                raise
             except Exception as error:
                 if self.midplace_repair is not None:
                     self.midplace_repair.fail(error)

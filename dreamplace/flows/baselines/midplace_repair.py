@@ -16,6 +16,7 @@ import json
 import numpy as np
 import torch
 from dreamplace.EvalMetrics import EvalMetrics
+from dreamplace.eval_telemetry import EvaluatorPruned
 from dreamplace.ops.rebuffer.pydb_adapter import _buffer_metadata
 from dreamplace.flows.gp.continuation import (
     capture_fillers,
@@ -1112,6 +1113,12 @@ class MidplaceRepairSession:
             terminal = result["inflation_s5b1_terminal"]
             if result["status"] != "ok" or not terminal["legal"]:
                 raise RuntimeError("midplace terminal materialization or legalization failed")
+        except EvaluatorPruned:
+            self.record.update(
+                status="pruned", terminal_status="pruned", stop_reason="evaluator_pruned"
+            )
+            self.write()
+            raise
         except Exception as error:
             self.record["terminal_status"] = "failed"
             self.fail(error)

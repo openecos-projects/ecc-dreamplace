@@ -31,8 +31,12 @@ def prune_requested(path, attempt_id):
 
 
 class EvaluatorPruned(Exception):
+    def __init__(self, summary=None):
+        super().__init__(summary)
+        self.summary = summary
+
     def result(self):
-        return {"status": "pruned", "stop_reason": "evaluator_pruned"}
+        return self.summary or {"status": "pruned", "stop_reason": "evaluator_pruned"}
 
 
 class DiffTelemetry:

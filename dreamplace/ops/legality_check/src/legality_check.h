@@ -57,7 +57,8 @@ bool boundaryCheck(const T* x, const T* y, const T* node_size_x,
 template <typename T>
 bool siteAlignmentCheck(const T* x, const T* y, const T site_width,
                         const T row_height, const T scale_factor, const T xl,
-                        const T yl, const int num_movable_nodes) {
+                        const T yl, const int num_movable_nodes,
+                        const bool verbose = true) {
   // use scale factor to control the precision
   T precision = (scale_factor == 1.0) ? 1e-6 : scale_factor * 0.1;
   bool legal_flag = true;
@@ -72,20 +73,24 @@ bool siteAlignmentCheck(const T* x, const T* y, const T site_width,
     T row_yh = row_yl + row_height;
 
     if (std::abs(row_id_f - row_id) > precision) {
-      dreamplacePrint(
-          kERROR,
-          "node %d (%g, %g) failed to align to row %d (%g, %g), gap %g\n", i,
-          node_xl, node_yl, row_id, row_yl, row_yh, std::abs(node_yl - row_yl));
+      if (verbose) {
+        dreamplacePrint(
+            kERROR,
+            "node %d (%g, %g) failed to align to row %d (%g, %g), gap %g\n", i,
+            node_xl, node_yl, row_id, row_yl, row_yh, std::abs(node_yl - row_yl));
+      }
       legal_flag = false;
     }
 
     T site_id_f = (node_xl - xl) / site_width;
     int site_id = floorDiv(node_xl - xl, site_width);
     if (std::abs(site_id_f - site_id) > precision) {
-      dreamplacePrint(
-          kERROR,
-          "node %d (%g, %g) failed to align to row %d (%g, %g) and site\n", i,
-          node_xl, node_yl, row_id, row_yl, row_yh);
+      if (verbose) {
+        dreamplacePrint(
+            kERROR,
+            "node %d (%g, %g) failed to align to row %d (%g, %g) and site\n", i,
+            node_xl, node_yl, row_id, row_yl, row_yh);
+      }
       legal_flag = false;
     }
   }
@@ -98,7 +103,8 @@ bool fenceRegionCheck(const T* node_size_x, const T* node_size_y,
                       const T* flat_region_boxes,
                       const int* flat_region_boxes_start,
                       const int* node2fence_region_map, const T* x, const T* y,
-                      const int num_movable_nodes, const int num_regions) {
+                      const int num_movable_nodes, const int num_regions,
+                      const bool verbose = true) {
   bool legal_flag = true;
   // check fence regions
   for (int i = 0; i < num_movable_nodes; ++i) {
@@ -132,20 +138,22 @@ bool fenceRegionCheck(const T* node_size_x, const T* node_size_y,
       }
       if (node_area > 0)  // not consumed by boxes within a region
       {
-        dreamplacePrint(kERROR,
-                        "node %d (%g, %g, %g, %g), out of fence region %d", i,
-                        node_xl, node_yl, node_xh, node_yh, region_id);
-        for (int box_id = box_bgn; box_id < box_end; ++box_id) {
-          int box_offset = box_id * 4;
-          T box_xl = flat_region_boxes[box_offset];
-          T box_yl = flat_region_boxes[box_offset + 1];
-          T box_xh = flat_region_boxes[box_offset + 2];
-          T box_yh = flat_region_boxes[box_offset + 3];
+        if (verbose) {
+          dreamplacePrint(kERROR,
+                          "node %d (%g, %g, %g, %g), out of fence region %d", i,
+                          node_xl, node_yl, node_xh, node_yh, region_id);
+          for (int box_id = box_bgn; box_id < box_end; ++box_id) {
+            int box_offset = box_id * 4;
+            T box_xl = flat_region_boxes[box_offset];
+            T box_yl = flat_region_boxes[box_offset + 1];
+            T box_xh = flat_region_boxes[box_offset + 2];
+            T box_yh = flat_region_boxes[box_offset + 3];
 
-          dreamplacePrint(kNONE, " (%g, %g, %g, %g)", box_xl, box_yl, box_xh,
-                          box_yh);
+            dreamplacePrint(kNONE, " (%g, %g, %g, %g)", box_xl, box_yl, box_xh,
+                            box_yh);
+          }
+          dreamplacePrint(kNONE, "\n");
         }
-        dreamplacePrint(kNONE, "\n");
         legal_flag = false;
       }
     }
@@ -156,7 +164,8 @@ bool fenceRegionCheck(const T* node_size_x, const T* node_size_y,
 template <typename T>
 bool overlapCheck(const T* node_size_x, const T* node_size_y, const T* x,
                   const T* y, T row_height, T scale_factor, T xl, T yl, T xh,
-                  T yh, const int num_nodes, const int num_movable_nodes) {
+                  T yh, const int num_nodes, const int num_movable_nodes,
+                  const bool verbose = true) {
   bool legal_flag = true;
   int num_rows = ceilDiv(yh - yl, row_height);
   dreamplaceAssert(num_rows > 0);
@@ -255,14 +264,16 @@ bool overlapCheck(const T* node_size_x, const T* node_size_y, const T* x,
           T cur_yh = getYH(node_id);
           // detect overlap
           if (scaleBack2Integer(prev_xh) > scaleBack2Integer(cur_xl)) {
-            dreamplacePrint(
-                kERROR,
-                "row %d (%g, %g), overlap node %d (%g, %g, %g, %g) with "
-                "node %d (%g, %g, %g, %g), gap %g\n",
-                i, yl + i * row_height, yl + (i + 1) * row_height, prev_node_id,
-                prev_xl, prev_yl, prev_xh, prev_yh, node_id, cur_xl, cur_yl,
-                cur_xh, cur_yh, 
-                prev_xh - cur_xl);
+            if (verbose) {
+              dreamplacePrint(
+                  kERROR,
+                  "row %d (%g, %g), overlap node %d (%g, %g, %g, %g) with "
+                  "node %d (%g, %g, %g, %g), gap %g\n",
+                  i, yl + i * row_height, yl + (i + 1) * row_height, prev_node_id,
+                  prev_xl, prev_yl, prev_xh, prev_yh, node_id, cur_xl, cur_yl,
+                  cur_xh, cur_yh,
+                  prev_xh - cur_xl);
+            }
             legal_flag = false;
           }
         }
@@ -281,7 +292,8 @@ bool legalityCheckKernelCPU(const T* x, const T* y, const T* node_size_x,
                             T yh, T site_width, T row_height, T scale_factor,
                             const int num_nodes,  ///< movable and fixed cells
                             const int num_movable_nodes,
-                            const int num_regions) {
+                            const int num_regions,
+                            const bool verbose = true) {
   bool legal_flag = true;
   int num_rows = ceil((yh - yl) / row_height);
   dreamplaceAssert(num_rows > 0);
@@ -296,19 +308,19 @@ bool legalityCheckKernelCPU(const T* x, const T* y, const T* node_size_x,
 
   // check row and site alignment
   if (!siteAlignmentCheck(x, y, site_width, row_height, scale_factor, xl, yl,
-                          num_movable_nodes)) {
+                          num_movable_nodes, verbose)) {
     legal_flag = false;
   }
 
   if (!overlapCheck(node_size_x, node_size_y, x, y, row_height, scale_factor,
-                    xl, yl, xh, yh, num_nodes, num_movable_nodes)) {
+                    xl, yl, xh, yh, num_nodes, num_movable_nodes, verbose)) {
     legal_flag = false;
   }
 
   // check fence regions
   if (!fenceRegionCheck(node_size_x, node_size_y, flat_region_boxes,
                         flat_region_boxes_start, node2fence_region_map, x, y,
-                        num_movable_nodes, num_regions)) {
+                        num_movable_nodes, num_regions, verbose)) {
     legal_flag = false;
   }
 

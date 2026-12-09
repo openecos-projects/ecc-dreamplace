@@ -38,7 +38,7 @@ class LShapePresetParamsTest(unittest.TestCase):
         with open(params_path, "r", encoding="utf-8") as f:
             params = json.load(f)
         self.assertEqual(params["l_shape_overflow_threshold"]["default"], 0.3)
-        self.assertEqual(params["l_shape_update_interval"]["default"], 30)
+        self.assertEqual(params["l_shape_update_interval"]["default"], 15)
 
     def test_l_shape_flag_applies_conservative_hard_ggr_defaults(self):
         params = Params()

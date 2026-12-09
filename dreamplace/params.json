@@ -885,6 +885,14 @@
         "description": "whether horizontal cell padding adds 1x width on the right side only (1) instead of 2x symmetric left+right width (0)",
         "default": 0
     },
+    "cell_padding_max_utilization": {
+        "description": "maximum post-padding movable utilization allowed for symmetric 2-side cell padding before stepping down (defaults to 0.88 on ECC placement with global_place_flag=1 and routability_opt_flag=1; 0 disables the tighter cap and uses 0.99)",
+        "default": 0.0
+    },
+    "cell_padding_single_side_max_utilization": {
+        "description": "maximum post-padding movable utilization allowed when stepping down from symmetric 2-side padding to single-side 1-site padding before dropping to 0 (defaults to 0.90 on ECC placement with global_place_flag=1 and routability_opt_flag=1; 0 disables)",
+        "default": 0.0
+    },
     "bndry_padding_x": {
         "description": "horizontal padding around the edges of the floorplan",
         "default": 0
@@ -1112,6 +1120,94 @@
         "description": "inclusive top routing-layer name passed to GPUGR; empty uses the last LEF routing layer",
         "default": ""
     },
+    "fast_egr_area_adjust_flag": {
+        "description": "Use FastEGR overflow to guide cell area adjustment (default 1 on ECC when routability is enabled; auto-disabled on non-ECC engines or when RUDY/NCTUgr/pin area adjustment is explicitly selected without gpugr)",
+        "default": 1
+    },
+    "fast_egr_area_adjust_congestion_mode": {
+        "description": "Overflow signal used for inflation (max_hv, max_hv_effective, or union)",
+        "default": "max_hv"
+    },
+    "fast_egr_area_adjust_eff_cap_floor_ratio": {
+        "description": "Minimum effective capacity as a fraction of raw capacity",
+        "default": 0.25
+    },
+    "fast_egr_area_adjust_mask_macro_blocked": {
+        "description": "Mask overflow in macro-blocked bins",
+        "default": 1
+    },
+    "fast_egr_area_adjust_enable_macro_outbox_u": {
+        "description": "Enable U-shaped macro detours outside the routing box",
+        "default": 1
+    },
+    "fast_egr_area_adjust_max_outbox_detour_bins": {
+        "description": "Maximum out-of-box detour distance in bins",
+        "default": 48
+    },
+    "fast_egr_area_adjust_outbox_detour_len_penalty": {
+        "description": "Length penalty for out-of-box detours",
+        "default": 0.05
+    },
+    "fast_egr_area_adjust_outbox_u_max_channels": {
+        "description": "Maximum macro-free channels per direction for soft multi-channel outbox U-detours",
+        "default": 8
+    },
+    "fast_egr_area_adjust_outbox_u_tau": {
+        "description": "Boltzmann temperature for soft multi-channel outbox U-detours (<=0 uses hard argmin)",
+        "default": 4.0
+    },
+    "fast_egr_area_adjust_outbox_u_trunk_spread": {
+        "description": "Lateral trunk-spreading half-width in bins for congested Outbox-U leg 1/3",
+        "default": 6
+    },
+    "fast_egr_area_adjust_solver_use_eff_cap": {
+        "description": "Normalize solver utilization/overflow by effective remaining capacity (cap - fix)",
+        "default": 1
+    },
+    "fast_egr_area_adjust_exempt_endpoint_macro_block": {
+        "description": "Exempt each edge's own endpoint bins from macro blockage penalty so macro pins can exit cleanly",
+        "default": 1
+    },
+    "fast_egr_area_adjust_enable_congestion_z": {
+        "description": "Enable congestion-driven soft monotonic Z-shape pattern routing when both L-paths overflow",
+        "default": 1
+    },
+    "fast_egr_area_adjust_congestion_z_max_channels": {
+        "description": "Maximum monotonic L/Z paths retained in soft congestion Z-shape routing",
+        "default": 6
+    },
+    "fast_egr_area_adjust_congestion_z_tau": {
+        "description": "Boltzmann temperature for soft congestion Z-shape routing",
+        "default": 2.0
+    },
+    "fast_egr_area_adjust_pin_via_bottom_coeff": {
+        "description": "Scale-invariant sqrt(pins+bends) pin-access via track coefficient on bottom routing axis",
+        "default": 2.0
+    },
+    "fast_egr_area_adjust_pin_via_orth_coeff": {
+        "description": "Scale-invariant sqrt(pins+bends) pin-access via track coefficient on orthogonal routing axis",
+        "default": 1.6
+    },
+    "fast_egr_area_adjust_num_iters": {
+        "description": "FastEGR solver iterations for inflation",
+        "default": 3
+    },
+    "fast_egr_area_adjust_ignore_net_degree": {
+        "description": "Net degree limit for inflation (nonpositive disables the limit)",
+        "default": 100
+    },
+    "fast_egr_area_adjust_grid_mode": {
+        "description": "Inflation routing grid selection (placement or route_grid)",
+        "default": "placement"
+    },
+    "fast_egr_area_adjust_bbox_mode": {
+        "description": "Inflation routing session bounding box (core uses placement row bbox; die uses full physical DIEAREA including IO-ring routing channels)",
+        "default": "die"
+    },
+    "fast_egr_area_adjust_exact_track_clearance": {
+        "description": "Use perpendicular wire-centerline obstacle clearance (spacing + 0.5*min_width) for the inflation FastEGR session",
+        "default": 1
+    },
     "adjust_gpugr_area_flag": {
         "description": "whether use Xplace gpugr overflow map to guide area adjustment",
         "default": 0
@@ -1139,6 +1235,142 @@
     "gpugr_area_adjust_cpp_log_level": {
         "description": "Xplace C++ parser log level for gpugr area adjustment",
         "default": 2
+    },
+    "fast_egr_l_shape_flag": {
+        "description": "Use FastEGR feedback on the external FLUTE topology (default 1 on ECC; auto-disabled on non-ECC engines or when l_shape_use_ggr_topology=1 unless explicitly set)",
+        "default": 1
+    },
+    "fast_egr_bottom_routing_layer": {
+        "description": "Lowest FastEGR routing layer (defaults to the GPUGR layer setting)",
+        "default": ""
+    },
+    "fast_egr_top_routing_layer": {
+        "description": "Highest FastEGR routing layer (defaults to the GPUGR layer setting)",
+        "default": ""
+    },
+    "fast_egr_num_iters": {
+        "description": "Number of FastEGR solver iterations per refresh",
+        "default": 3
+    },
+    "fast_egr_eta": {
+        "description": "FastEGR solver update rate",
+        "default": 0.5
+    },
+    "fast_egr_tau": {
+        "description": "FastEGR soft assignment temperature",
+        "default": 0.25
+    },
+    "fast_egr_w_ovfl": {
+        "description": "Overflow cost weight",
+        "default": 10.0
+    },
+    "fast_egr_w_util": {
+        "description": "Utilization cost weight",
+        "default": 1.0
+    },
+    "fast_egr_w_macro": {
+        "description": "Macro blockage cost weight",
+        "default": 100.0
+    },
+    "fast_egr_hysteresis_delta": {
+        "description": "FastEGR L-direction hysteresis margin",
+        "default": 0.1
+    },
+    "fast_egr_steiner_match_max_dist_bins": {
+        "description": "Maximum Steiner history matching distance in bins",
+        "default": 1.5
+    },
+    "fast_egr_moved_ratio_reset_threshold": {
+        "description": "Fraction of moved cells triggering history reset",
+        "default": 0.5
+    },
+    "fast_egr_cell_move_bin_threshold": {
+        "description": "Minimum displacement in bins to count a moved cell",
+        "default": 3.0
+    },
+    "fast_egr_mov_pin_weight": {
+        "description": "FastEGR movable pin usage weight",
+        "default": 1.0
+    },
+    "fast_egr_mov_bottom_pin_coeff": {
+        "description": "Movable pin-access usage coefficient along the bottom layer's routing direction",
+        "default": 1.25
+    },
+    "fast_egr_mov_orth_pin_coeff": {
+        "description": "Movable pin-access usage coefficient orthogonal to the bottom layer's routing direction",
+        "default": 0.10
+    },
+    "fast_egr_include_mov_usage_in_solver": {
+        "description": "Include movable usage in the FastEGR solver",
+        "default": 1
+    },
+    "fast_egr_via_weight": {
+        "description": "FastEGR via demand weight",
+        "default": 0.25
+    },
+    "fast_egr_exact_track_clearance": {
+        "description": "Use exact directional wire-centerline clearance (spacing + 0.5*min_width) when building FastEGR static supply",
+        "default": 0
+    },
+    "fast_egr_enable_macro_inbox_z": {
+        "description": "Enable macro-aware Z detours inside the edge bounding box",
+        "default": 1
+    },
+    "fast_egr_clamp_initial_density": {
+        "description": "Cap initial fixed L-shape occupancy at FastEGR capacity",
+        "default": 1
+    },
+    "fast_egr_mov_usage_weight": {
+        "description": "Fraction of FastEGR movable usage added to L-shape fixed usage",
+        "default": 1.0
+    },
+    "fast_egr_via_usage_weight": {
+        "description": "Fraction of FastEGR via demand added to L-shape fixed usage",
+        "default": 1.0
+    },
+    "fast_egr_congestion_net_weight_flag": {
+        "description": "Enable FastEGR directional passthrough congestion net weighting (w_x, w_y) during global placement (default 1 when fast_egr_l_shape_flag=1 unless explicitly disabled)",
+        "default": 1
+    },
+    "fast_egr_congestion_net_weight_directional": {
+        "description": "Apply separate X/Y congestion net weights (1) instead of isotropic net weights (0)",
+        "default": 1
+    },
+    "fast_egr_congestion_net_weight_normalize": {
+        "description": "Normalize directional congestion net weights to preserve mean=1.0 across active nets",
+        "default": 1
+    },
+    "fast_egr_congestion_net_weight_interior_only": {
+        "description": "Accumulate only strictly interior passthrough bins (excluding segment endpoint bins) when computing per-net overflow",
+        "default": 1
+    },
+    "fast_egr_congestion_net_weight_min_span_bins": {
+        "description": "Minimum segment span in routing bins required to contribute to per-net congestion weighting",
+        "default": 3
+    },
+    "fast_egr_congestion_net_weight_alpha": {
+        "description": "Scaling coefficient for log1p per-net traversed overflow ratio",
+        "default": 0.25
+    },
+    "fast_egr_congestion_net_weight_max": {
+        "description": "Upper clamp for raw pre-normalized congestion net weights",
+        "default": 1.5
+    },
+    "fast_egr_congestion_net_weight_beta": {
+        "description": "EMA smoothing factor for directional congestion net weight updates",
+        "default": 0.5
+    },
+    "fast_egr_congestion_net_weight_start_overflow": {
+        "description": "Maximum placement density overflow threshold at which congestion net weighting activates",
+        "default": 0.3
+    },
+    "fast_egr_congestion_net_weight_inflation_decay": {
+        "description": "Decay factor applied to excess congestion net weights (w - 1) on entering area-adjustment inflation (0.0 resets to 1.0, 1.0 keeps weights)",
+        "default": 0.0
+    },
+    "fast_egr_congestion_net_weight_max_utilization": {
+        "description": "Maximum movable utilization allowed for congestion net weighting (default 0.90, aligned with area-adjustment inflation headroom; 0 disables)",
+        "default": 0.9
     },
     "l_direction_use_gpugr": {
         "description": "whether use Xplace gpugr route entries instead of iRT EGR guide to resolve L directions",
@@ -1281,8 +1513,8 @@
         "default": 0.3
     },
     "l_shape_update_interval": {
-        "description": "number of global-placement iterations between L-shape topology and direction refreshes",
-        "default": 30
+        "description": "number of global-placement iterations between L-shape topology and direction refreshes (defaults to 15 when fast_egr_l_shape_flag=1, 30 otherwise)",
+        "default": 15
     },
     "l_shape_filler_reverse_force": {
         "description": "strength of filler reverse force: push fillers TOWARD congested areas using the L-shape Poisson field, so fillers occupy congested bins and density gradient locks real cells away; 0 disables",

@@ -11,7 +11,11 @@ def compute_route_grid_like_xplace(params, placedb):
     """Resolve the GPUGR grid using the Xplace-compatible rule."""
     configured_route_x = int(getattr(params, "route_num_bins_x", 0) or 0)
     configured_route_y = int(getattr(params, "route_num_bins_y", 0) or 0)
-    auto_adjust_bins = bool(getattr(params, "auto_adjust_bins", 0))
+    raw_auto = getattr(params, "auto_adjust_bins", 0)
+    if isinstance(raw_auto, str):
+        auto_adjust_bins = raw_auto.strip().lower() not in ("", "0", "false", "no", "off")
+    else:
+        auto_adjust_bins = bool(raw_auto)
     if not auto_adjust_bins and configured_route_x > 0 and configured_route_y > 0:
         logging.info(
             "Use explicit gpugr route grid: route_num_bins=%dx%d (auto_adjust_bins=0)",
@@ -183,6 +187,9 @@ def get_cached_gpugr_operator(params, placedb):
 
 def invalidate_route_state(placedb):
     """Discard native parser/topology state at the full-PyDB rebuild boundary."""
+    from .fast_egr_adapter import invalidate_fast_egr_state
+
+    invalidate_fast_egr_state(placedb)
     operator = getattr(placedb, "_autodmp_gpugr_op", None)
     if operator is not None:
         operator._parser_db_cache = None

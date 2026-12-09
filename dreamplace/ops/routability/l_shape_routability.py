@@ -13,6 +13,10 @@ import json
 import os
 import hashlib
 
+from dreamplace.ops.routability.fast_egr_adapter import (
+    as_bool as _fast_egr_as_bool,
+    is_fast_egr_l_shape_enabled,
+)
 import dreamplace.ops.routability.l_shape_segment as l_shape_segment_module
 from dreamplace.ops.routability.l_shape_segment import (
     LShapeSegmentOp,
@@ -305,6 +309,8 @@ class LShapeRoutabilityOp(nn.Module):
         # 根据模式选择密度计算器
         if density_mode == "electric":
 
+            fast_egr = (is_fast_egr_l_shape_enabled(params)
+                        and not _fast_egr_as_bool(getattr(params, "l_shape_use_ggr_topology", 0), False))
             self.density_op = create_l_shape_electric_potential(
                 placedb,
                 num_bins_x=num_bins_x,
@@ -334,6 +340,7 @@ class LShapeRoutabilityOp(nn.Module):
                 ),
                 profile_enabled=self.profile_enabled,
                 log_verbose=self.log_verbose,
+                clamp_initial_density_to_capacity=fast_egr and _fast_egr_as_bool(getattr(params, "fast_egr_clamp_initial_density", 1), True),
                 capacity_al_enable=self.capacity_al_enable,
                 boundary_source_enable=self.boundary_source_enable,
                 boundary_source_width_bins=self.boundary_source_width_bins,
@@ -387,6 +394,8 @@ class LShapeRoutabilityOp(nn.Module):
         self.cached_density_map = None
         self.cached_density_map_h = None
         self.cached_density_map_v = None
+        self.external_soft_l_prob = None
+        self.external_soft_l_prob_generation = None
         self.per_net_topology_cache = None
         self.per_net_topology_stats = None
         self._ggr_fast_path_log_emitted = False
@@ -1365,12 +1374,27 @@ class LShapeRoutabilityOp(nn.Module):
         )
         return json_path, plot_path
 
-    def _compute_soft_l_weights(self, newx, newy, flat_pin_from, flat_pin_to, l_directions, edge_net_ids=None):
+    def set_external_soft_l_prob(self, soft_l_prob, topology_generation=None):
+        self.external_soft_l_prob = soft_l_prob
+        self.external_soft_l_prob_generation = topology_generation
+
+    def _external_prob_for_edges(self, num_edges, topology_generation=None):
+        prob = getattr(self, "external_soft_l_prob", None)
+        prob_gen = getattr(self, "external_soft_l_prob_generation", None)
+        gen_ok = (prob_gen is None or topology_generation is None or prob_gen == topology_generation)
+        if isinstance(prob, torch.Tensor) and prob.numel() == num_edges and gen_ok:
+            return prob
+        if prob is not None:
+            self.external_soft_l_prob = None
+            self.external_soft_l_prob_generation = None
+        return None
+
+    def _compute_soft_l_weights(self, newx, newy, flat_pin_from, flat_pin_to, l_directions, edge_net_ids=None, topology_generation=None):
         """
         Build soft H/V weights for each edge.
 
-        All diagonal edges are scored by cost_h / cost_v.
-        Resolver labels only provide optional soft bias.
+        Use external probabilities when available, or score diagonal edges
+        using routing costs and an optional resolver prior.
         """
         device = newx.device
         dtype = newx.dtype
@@ -1390,13 +1414,11 @@ class LShapeRoutabilityOp(nn.Module):
             )
             return result
 
+        ext_prob = self._external_prob_for_edges(num_edges, topology_generation=topology_generation)
         if num_edges == 0:
             return _finish(weights, diag_edges=0)
 
         with profile_scope(self.profile_enabled, "soft_l_weights.prepare_edges", tensor=newx, logger=logger):
-            if l_directions.device != device:
-                l_directions = l_directions.to(device)
-
             soft_topology = self._get_soft_edge_topology(
                 flat_pin_from,
                 flat_pin_to,
@@ -1410,9 +1432,8 @@ class LShapeRoutabilityOp(nn.Module):
             valid_from = soft_topology["valid_from"]
             valid_to = soft_topology["valid_to"]
             all_valid_edges = bool(soft_topology.get("all_valid", False))
-            valid_l_dir = l_directions if all_valid_edges else l_directions[valid_mask]
             valid_edge_net_ids = None
-            if isinstance(edge_net_ids, torch.Tensor):
+            if ext_prob is None and isinstance(edge_net_ids, torch.Tensor):
                 edge_net_ids_cpu = edge_net_ids.cpu() if edge_net_ids.device.type != "cpu" else edge_net_ids
                 if all_valid_edges:
                     valid_edge_net_ids = edge_net_ids_cpu
@@ -1436,7 +1457,12 @@ class LShapeRoutabilityOp(nn.Module):
             valid_weights = torch.zeros((valid_from.numel(), 2), dtype=dtype, device=device)
             valid_weights[:, 0] = 1.0  # straight edge fallback; soft mode only reads diagonal weights
 
-        if is_diagonal.any():
+        if isinstance(ext_prob, torch.Tensor):
+            probs = ext_prob.detach().to(device=device, dtype=dtype).reshape(-1)
+            raw_p = (probs if all_valid_edges else probs[valid_mask])[is_diagonal]
+            p_h = torch.where(raw_p >= 0.0, raw_p.clamp(0.0, 1.0), torch.full_like(raw_p, 0.5))
+            valid_weights[is_diagonal] = torch.stack([p_h, 1.0 - p_h], dim=1)
+        elif is_diagonal.any():
             with profile_scope(
                 self.profile_enabled,
                 "soft_l_weights.diag_indexing",
@@ -1453,6 +1479,8 @@ class LShapeRoutabilityOp(nn.Module):
                 y1_idx = self._coord_to_bin_index(dy1, self.yl, self.bin_size_y, self.num_bins_y)
                 x2_idx = self._coord_to_bin_index(dx2, self.xl, self.bin_size_x, self.num_bins_x)
                 y2_idx = self._coord_to_bin_index(dy2, self.yl, self.bin_size_y, self.num_bins_y)
+                l_directions = l_directions.to(device)
+                valid_l_dir = l_directions if all_valid_edges else l_directions[valid_mask]
                 diag_l_dir = valid_l_dir[is_diagonal]
 
             next_soft_l_debug_call_count = self._soft_l_debug_call_count + 1
@@ -1960,7 +1988,9 @@ class LShapeRoutabilityOp(nn.Module):
         soft_l_weights = None
         edge_net_ids = None
         if self.soft_l_assignment:
-            if isinstance(self.per_net_topology_cache, dict):
+            topo_gen = getattr(steiner_topo_op, "topology_generation", None)
+            if (isinstance(self.per_net_topology_cache, dict)
+                    and self._external_prob_for_edges(flat_pin_from.numel(), topology_generation=topo_gen) is None):
                 with profile_scope(
                     self.profile_enabled,
                     "l_shape_op.edge_net_ids",
@@ -1984,7 +2014,8 @@ class LShapeRoutabilityOp(nn.Module):
                         )
                     self._log_debug_hash("forward.edge_net_ids", edge_net_ids)
             soft_l_weights = self._compute_soft_l_weights(
-                newx, newy, flat_pin_from, flat_pin_to, l_directions, edge_net_ids=edge_net_ids
+                newx, newy, flat_pin_from, flat_pin_to, l_directions,
+                edge_net_ids=edge_net_ids, topology_generation=topo_gen,
             )
             self._log_debug_hash("forward.soft_l_weights", soft_l_weights)
         else:
@@ -2170,7 +2201,9 @@ class LShapeRoutabilityOp(nn.Module):
         soft_l_weights = None
         edge_net_ids = None
         if self.soft_l_assignment:
-            if isinstance(self.per_net_topology_cache, dict):
+            topo_gen = getattr(steiner_topo_op, "topology_generation", None)
+            if (isinstance(self.per_net_topology_cache, dict)
+                    and self._external_prob_for_edges(flat_pin_from.numel(), topology_generation=topo_gen) is None):
                 with profile_scope(
                     self.profile_enabled,
                     "l_shape_op.edge_net_ids",
@@ -2193,7 +2226,8 @@ class LShapeRoutabilityOp(nn.Module):
                             newx.numel(),
                         )
             soft_l_weights = self._compute_soft_l_weights(
-                newx, newy, flat_pin_from, flat_pin_to, l_directions, edge_net_ids=edge_net_ids
+                newx, newy, flat_pin_from, flat_pin_to, l_directions,
+                edge_net_ids=edge_net_ids, topology_generation=topo_gen,
             )
         else:
             self.cached_soft_debug = None

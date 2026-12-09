@@ -1208,6 +1208,9 @@ class PlaceObj(nn.Module):
                 self.build_gpugr_congestion_map(
                     params, placedb, self.data_collections)
             )
+            self.op_collections.fast_egr_congestion_map_op = self.build_fast_egr_congestion_map(
+                params, placedb, self.data_collections
+            )
             # adjust instance area with congestion map
             self.op_collections.adjust_node_area_op = self.build_adjust_node_area(
                 params, placedb, self.data_collections
@@ -2528,6 +2531,139 @@ class PlaceObj(nn.Module):
         self.l_shape_last_grad_ratio = None
         self.l_shape_capacity_al_last_summary = {}
         self.l_shape_macro_exclusion_last_summary = {}
+
+    def update_congestion_net_weights(self, net_overflow_h, net_overflow_v, current_overflow=None):
+        from dreamplace.ops.routability.fast_egr_adapter import (
+            as_bool,
+            should_skip_congestion_net_weights_for_util,
+        )
+        from dreamplace.ops.routability.profile_timing import l_shape_log_verbose
+
+        if not as_bool(getattr(self.params, "fast_egr_congestion_net_weight_flag", 0), False):
+            return
+        if getattr(self, "_cong_net_weight_stopped", False):
+            return
+        skip_util, util, max_util = should_skip_congestion_net_weights_for_util(
+            self.params, self.placedb
+        )
+        if skip_util:
+            self._cong_net_weight_stopped = True
+            logging.info(
+                "Skip FastEGR congestion net weights: movable utilization %.4f > max_utilization %.4f "
+                "(insufficient area-adjustment inflation headroom)",
+                util, max_util,
+            )
+            return
+        wl_op = getattr(self, "wirelength_for_pin_op", None)
+        if wl_op is None:
+            return
+        raw_start_ov = getattr(self.params, "fast_egr_congestion_net_weight_start_overflow", 0.30)
+        start_ov = 0.30 if raw_start_ov is None else float(raw_start_ov)
+        if current_overflow is not None and float(current_overflow) > start_ov:
+            return
+        num_nets = int(self.placedb.num_nets)
+        if num_nets <= 0:
+            return
+        device = self.data_collections.net_weights.device
+        dtype = self.data_collections.net_weights.dtype
+
+        def _align(values):
+            buf = torch.zeros(num_nets, device=device, dtype=dtype)
+            if values is not None:
+                src = torch.as_tensor(values, device=device, dtype=dtype).reshape(-1)
+                n = min(num_nets, int(src.numel()))
+                if n > 0:
+                    cleaned = torch.where(torch.isfinite(src[:n]), src[:n], torch.zeros_like(src[:n]))
+                    buf[:n].copy_(cleaned.clamp(min=0.0))
+            return buf
+
+        ov_h = _align(net_overflow_h)
+        ov_v = _align(net_overflow_v)
+        net_mask = getattr(self.data_collections, "net_mask_ignore_large_degrees", None)
+        active = (
+            net_mask[:num_nets].to(device=device, dtype=torch.bool)
+            if net_mask is not None and int(net_mask.numel()) >= num_nets
+            else None
+        )
+        if active is not None:
+            ov_h = torch.where(active, ov_h, torch.zeros_like(ov_h))
+            ov_v = torch.where(active, ov_v, torch.zeros_like(ov_v))
+
+        raw_alpha = getattr(self.params, "fast_egr_congestion_net_weight_alpha", 0.25)
+        raw_max_w = getattr(self.params, "fast_egr_congestion_net_weight_max", 1.5)
+        raw_beta = getattr(self.params, "fast_egr_congestion_net_weight_beta", 0.5)
+        alpha = max(0.0, 0.25 if raw_alpha is None else float(raw_alpha))
+        max_w = max(1.0, 1.5 if raw_max_w is None else float(raw_max_w))
+        beta = min(1.0, max(0.0, 0.5 if raw_beta is None else float(raw_beta)))
+        directional = as_bool(getattr(self.params, "fast_egr_congestion_net_weight_directional", 1), True)
+        normalize = as_bool(getattr(self.params, "fast_egr_congestion_net_weight_normalize", 1), True)
+
+        def _scale(ov):
+            return torch.log1p(ov.clamp(min=0.0))
+
+        def _norm(w):
+            if not normalize:
+                return w
+            if active is not None:
+                if bool(active.any()):
+                    mean_val = float(w[active].mean().item())
+                    if mean_val > 1e-6:
+                        out = w.clone()
+                        out[active] = w[active] / mean_val
+                        return out
+                return w
+            mean_val = float(w.mean().item())
+            return w / mean_val if mean_val > 1e-6 else w
+
+        with torch.no_grad():
+            if directional:
+                target_x = _norm((1.0 + alpha * _scale(ov_h)).clamp(min=1.0, max=max_w))
+                target_y = _norm((1.0 + alpha * _scale(ov_v)).clamp(min=1.0, max=max_w))
+                prev_x = wl_op.cong_net_weights_x if wl_op.cong_net_weights_x is not None else torch.ones_like(target_x)
+                prev_y = wl_op.cong_net_weights_y if wl_op.cong_net_weights_y is not None else torch.ones_like(target_y)
+                wx = (1.0 - beta) * prev_x + beta * target_x
+                wy = (1.0 - beta) * prev_y + beta * target_y
+                wl_op.cong_net_weights_x = wx
+                wl_op.cong_net_weights_y = wy
+            else:
+                target = _norm((1.0 + alpha * _scale(ov_h + ov_v)).clamp(min=1.0, max=max_w))
+                prev = wl_op.cong_net_weights_x if wl_op.cong_net_weights_x is not None else torch.ones_like(target)
+                w = (1.0 - beta) * prev + beta * target
+                wl_op.cong_net_weights_x = w
+                wl_op.cong_net_weights_y = w
+                wx = wy = w
+            if l_shape_log_verbose(self.params) >= 1:
+                bx = int((wx > 1.001).sum().item())
+                by = int((wy > 1.001).sum().item())
+                logging.info(
+                    "FastEGR congestion net weights (dir=%d norm=%d alpha=%.2f max=%.2f): "
+                    "boosted_x=%d/%d (min=%.3f max=%.3f mean=%.4f) boosted_y=%d/%d (min=%.3f max=%.3f mean=%.4f)",
+                    int(directional), int(normalize), alpha, max_w,
+                    bx, num_nets, float(wx.min().item()), float(wx.max().item()), float(wx.mean().item()),
+                    by, num_nets, float(wy.min().item()), float(wy.max().item()), float(wy.mean().item()),
+                )
+
+    def relax_congestion_net_weights(self, decay):
+        wl_op = getattr(self, "wirelength_for_pin_op", None)
+        if wl_op is None:
+            return
+        decay = float(decay)
+        if decay >= 1.0:
+            return
+        self._cong_net_weight_stopped = True
+        if wl_op.cong_net_weights_x is None and wl_op.cong_net_weights_y is None:
+            return
+        with torch.no_grad():
+            if decay <= 0.0:
+                wl_op.cong_net_weights_x = None
+                wl_op.cong_net_weights_y = None
+                logging.info("FastEGR congestion net weights reset to uniform 1.0 for inflation phase")
+                return
+            if wl_op.cong_net_weights_x is not None:
+                wl_op.cong_net_weights_x = 1.0 + decay * (wl_op.cong_net_weights_x - 1.0)
+            if wl_op.cong_net_weights_y is not None:
+                wl_op.cong_net_weights_y = 1.0 + decay * (wl_op.cong_net_weights_y - 1.0)
+            logging.info("FastEGR congestion net weights relaxed toward 1.0 (decay=%.2f)", decay)
 
     def collect_l_shape_telemetry(self, metric):
         from dreamplace.ops.routability.l_shape_telemetry import collect_l_shape_telemetry
@@ -10321,6 +10457,7 @@ class PlaceObj(nn.Module):
             gamma=self.gamma,
             algorithm="merged",
         )
+        self.wirelength_for_pin_op = wirelength_for_pin_op
 
         # wirelength for position
         def build_wirelength_op(pos):
@@ -11365,6 +11502,11 @@ class PlaceObj(nn.Module):
             params=params,
             placedb=placedb,
         )
+
+    def build_fast_egr_congestion_map(self, params, placedb, data_collections):
+        from dreamplace.ops.routability.fast_egr_adapter import FastEgrAreaAdjust
+
+        return FastEgrAreaAdjust(params=params, placedb=placedb, pin_pos_op=self.op_collections.pin_pos_op)
 
     def build_gpugr_congestion_map(self, params, placedb, data_collections):
         """

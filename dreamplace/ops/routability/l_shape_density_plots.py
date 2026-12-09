@@ -480,6 +480,7 @@ def _build_l_shape_electric_plot_maps(l_shape_op):
     )
 
     if blockage_initial_density:
+        clamp_initial = getattr(density_op, "clamp_initial_density_to_capacity", False)
         if split_available and isinstance(supply_original_h, torch.Tensor) and isinstance(supply_original_v, torch.Tensor) and isinstance(fix_usage_map_h, torch.Tensor) and isinstance(fix_usage_map_v, torch.Tensor):
             macro_source_map = prepare_tensor(getattr(density_op, "macro_source_map", None))
             boundary_source_map = prepare_tensor(getattr(density_op, "boundary_source_map", None))
@@ -490,6 +491,7 @@ def _build_l_shape_electric_plot_maps(l_shape_op):
                 bin_area,
                 macro_source_map=macro_source_map,
                 boundary_source_map=boundary_source_map,
+                clamp_initial_density_to_capacity=clamp_initial,
             )
             components_v = compute_track_rho_components(
                 density_map_v,
@@ -498,6 +500,7 @@ def _build_l_shape_electric_plot_maps(l_shape_op):
                 bin_area,
                 macro_source_map=macro_source_map,
                 boundary_source_map=boundary_source_map,
+                clamp_initial_density_to_capacity=clamp_initial,
             )
             density_seg_h_tracks = components_h["density_seg_tracks"]
             density_seg_v_tracks = components_v["density_seg_tracks"]
@@ -517,7 +520,8 @@ def _build_l_shape_electric_plot_maps(l_shape_op):
             macro_usage_map = macro_usage_map_h + macro_usage_map_v
             boundary_usage_map = boundary_usage_map_h + boundary_usage_map_v
             initial_density_map = (
-                base_fixed_usage_map + macro_usage_map + boundary_usage_map
+                initial_density_map_h + initial_density_map_v if clamp_initial
+                else base_fixed_usage_map + macro_usage_map + boundary_usage_map
             )
             surrogate_occ_map_h = components_h["occupancy_tracks"]
             surrogate_occ_map_v = components_v["occupancy_tracks"]
@@ -549,6 +553,7 @@ def _build_l_shape_electric_plot_maps(l_shape_op):
                 bin_area,
                 macro_source_map=macro_source_map,
                 boundary_source_map=boundary_source_map,
+                clamp_initial_density_to_capacity=clamp_initial,
             )
             density_seg_tracks = components["density_seg_tracks"]
             initial_density_map = components["initial_density_tracks"]

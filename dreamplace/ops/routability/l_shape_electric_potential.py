@@ -196,6 +196,7 @@ def compute_track_rho_components(
     bin_area,
     macro_source_map=None,
     boundary_source_map=None,
+    clamp_initial_density_to_capacity=False,
 ):
     density_seg_area = _routing_float32_tensor(density_seg_area)
     supply_original = _routing_float32_tensor(
@@ -237,6 +238,8 @@ def compute_track_rho_components(
         boundary_usage = torch.zeros_like(base_fixed_usage)
         boundary_usage_reference_p95 = 0.0
     initial_density_tracks = base_fixed_usage + macro_usage + boundary_usage
+    if clamp_initial_density_to_capacity:
+        initial_density_tracks = torch.minimum(initial_density_tracks, capacity_tracks)
     occupancy_tracks = initial_density_tracks + density_seg_tracks
     residual_tracks = (
         occupancy_tracks - capacity_tracks
@@ -770,6 +773,7 @@ class SegmentElectricPotentialFunction(Function):
                 bin_area,
                 macro_source_map=macro_source_local,
                 boundary_source_map=boundary_source_local,
+                clamp_initial_density_to_capacity=getattr(capacity_al_owner, "clamp_initial_density_to_capacity", False),
             )
             return (
                 components["rho_map"],
@@ -1608,6 +1612,7 @@ class LShapeElectricPotential(nn.Module):
         boundary_source_strength=0.0,
         gradient_mode="translation",
         require_field_maps=False,
+        clamp_initial_density_to_capacity=False,
     ):
         """
         Initialize L-shape electric potential module.
@@ -1740,6 +1745,7 @@ class LShapeElectricPotential(nn.Module):
             _routing_float32_tensor(fix_usage_map_v)
             if isinstance(fix_usage_map_v, torch.Tensor) else None,
         )
+        self.clamp_initial_density_to_capacity = clamp_initial_density_to_capacity
         if placedb is None:
             macro_body_source_map = torch.zeros(
                 self.num_bins_x, self.num_bins_y, dtype=torch.float32
@@ -3041,6 +3047,7 @@ def create_l_shape_electric_potential(
     boundary_source_strength=0.0,
     gradient_mode="translation",
     require_field_maps=False,
+    clamp_initial_density_to_capacity=False,
 ):
     """
     Factory function to create LShapeElectricPotential.
@@ -3096,4 +3103,5 @@ def create_l_shape_electric_potential(
         placedb=placedb,
         gradient_mode=gradient_mode,
         require_field_maps=require_field_maps,
+        clamp_initial_density_to_capacity=clamp_initial_density_to_capacity,
     )

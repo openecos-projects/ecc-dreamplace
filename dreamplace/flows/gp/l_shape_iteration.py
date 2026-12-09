@@ -10,6 +10,12 @@ import os
 import time
 import logging
 import torch
+from dreamplace.ops.routability.fast_egr_adapter import (
+    FastEgrDirectionResolver,
+    as_bool,
+    is_fast_egr_l_shape_enabled,
+    prepare_l_shape_inputs_from_fast_egr,
+)
 from dreamplace.ops.routability.profile_timing import l_shape_log_verbose, profile_scope
 from dreamplace.ops.routability.l_shape_inputs import (
     load_l_shape_topology_pack_from_gpugr as _load_l_shape_topology_pack_from_gpugr,
@@ -30,14 +36,18 @@ class LShapeIterationContext:
     topology_prepared: bool = False
 
 
-def prepare_flute_topology(context, pos):
+def prepare_flute_topology(context, pos, *, refresh_coordinates=False):
     """Keep a prepared/frozen tree; fresh feedback supplies directions afterward."""
-    if context.topology_prepared:
+    if context.topology_prepared and not refresh_coordinates:
         return
     topo = context.op_collections.steiner_topo_op
     with torch.no_grad():
         pin_pos = context.op_collections.pin_pos_op(pos).detach().cpu().contiguous()
-        if topo.topology_frozen:
+        if refresh_coordinates and (context.topology_prepared or topo.topology_frozen):
+            # Forward evaluates a retained tree at current pin positions and
+            # returns the coordinates. Rebuild is the operation that caches them.
+            topo.newx, topo.newy = topo(pin_pos)
+        elif topo.topology_frozen:
             topo(pin_pos)
         else:
             topo.rebuild_tree(pin_pos, resolve_l_directions=False)
@@ -70,6 +80,7 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
         L_shape_num_bins_y = params.num_bins_y
 
         ggr_topology_mode = use_ggr_l_shape_topology(params)
+        fast_egr_mode = not ggr_topology_mode and is_fast_egr_l_shape_enabled(params)
         gpugr_inputs = None
         l_shape_inputs = None
         if ggr_topology_mode:
@@ -92,8 +103,12 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
             )
         else:
             with profile_scope(params, "l_shape_init.rebuild_tree", tensor=pos, iteration=iteration):
-                prepare_flute_topology(context, pos)
-            if getattr(params, "l_direction_use_gpugr", False):
+                prepare_flute_topology(context, pos, refresh_coordinates=fast_egr_mode)
+            if fast_egr_mode:
+                l_shape_inputs = prepare_l_shape_inputs_from_fast_egr(
+                    params, placedb, pos, context.op_collections.steiner_topo_op, model=model,
+                )
+            elif getattr(params, "l_direction_use_gpugr", False):
                 gpugr_inputs = _prepare_l_shape_inputs_from_gpugr(
                     params,
                     placedb,
@@ -117,6 +132,10 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
         steiner_topo_op = context.op_collections.steiner_topo_op
         if ggr_topology_mode:
             l_directions = steiner_topo_op.edge_l_directions
+        elif fast_egr_mode:
+            l_directions = l_shape_inputs["hard_l_dir"]
+            steiner_topo_op.edge_l_directions = l_directions
+            steiner_topo_op.l_direction_resolver = FastEgrDirectionResolver(params, placedb, model, pos=pos)
         elif _should_skip_resolver_l_direction_for_soft(params):
             steiner_topo_op.edge_l_directions = None
             l_directions = None
@@ -256,9 +275,24 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
                 fix_usage_map_v=l_shape_inputs.get("fix_usage_map_v"),
             )
         if model.l_shape_routability_op is not None:
+            if fast_egr_mode and as_bool(getattr(params, "soft_l_assignment", 0), False):
+                model.l_shape_routability_op.set_external_soft_l_prob(
+                    l_shape_inputs.get("soft_l_prob"),
+                    topology_generation=getattr(steiner_topo_op, "topology_generation", None),
+                )
             model.l_shape_routability_op.update_same_net_topology(
                 topo_cache=l_shape_inputs.get("same_net_topo_cache"),
                 topo_stats=l_shape_inputs.get("same_net_topo_stats"),
+            )
+        if (
+            fast_egr_mode
+            and "net_overflow_h" in l_shape_inputs
+            and hasattr(model, "update_congestion_net_weights")
+        ):
+            model.update_congestion_net_weights(
+                l_shape_inputs["net_overflow_h"],
+                l_shape_inputs["net_overflow_v"],
+                current_overflow=current_overflow,
             )
         if hasattr(model, "start_l_shape_weight_controller"):
             model.start_l_shape_weight_controller(iteration)
@@ -329,6 +363,7 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
             model.l_shape_routability_op.segment_builder.reset_cache()
 
         ggr_topology_mode = use_ggr_l_shape_topology(params)
+        fast_egr_mode = not ggr_topology_mode and is_fast_egr_l_shape_enabled(params)
         gpugr_inputs = None
         l_shape_inputs = None
         if ggr_topology_mode:
@@ -351,8 +386,12 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
             )
         else:
             with profile_scope(params, "l_shape_update.rebuild_tree", tensor=pos, iteration=iteration):
-                prepare_flute_topology(context, pos)
-            if not getattr(params, "l_direction_use_gpugr", False):
+                prepare_flute_topology(context, pos, refresh_coordinates=fast_egr_mode)
+            if fast_egr_mode:
+                l_shape_inputs = prepare_l_shape_inputs_from_fast_egr(
+                    params, placedb, pos, context.op_collections.steiner_topo_op, model=model,
+                )
+            elif not getattr(params, "l_direction_use_gpugr", False):
                 l_shape_inputs = _prepare_l_shape_inputs_from_egr(
                     params,
                     placedb,
@@ -371,6 +410,10 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
         steiner_topo_op = context.op_collections.steiner_topo_op
         if ggr_topology_mode:
             l_directions = steiner_topo_op.edge_l_directions
+        elif fast_egr_mode:
+            l_directions = l_shape_inputs["hard_l_dir"]
+            steiner_topo_op.edge_l_directions = l_directions
+            steiner_topo_op.l_direction_resolver = FastEgrDirectionResolver(params, placedb, model, pos=pos)
         elif _should_skip_resolver_l_direction_for_soft(params):
             steiner_topo_op.edge_l_directions = None
             l_directions = None
@@ -421,9 +464,24 @@ def update_iteration(context, params, placedb, model, pos, iteration, cur_metric
                     fix_usage_map_h=l_shape_inputs.get("fix_usage_map_h"),
                     fix_usage_map_v=l_shape_inputs.get("fix_usage_map_v"),
                 )
+                if fast_egr_mode and as_bool(getattr(params, "soft_l_assignment", 0), False):
+                    model.l_shape_routability_op.set_external_soft_l_prob(
+                        l_shape_inputs.get("soft_l_prob"),
+                        topology_generation=getattr(steiner_topo_op, "topology_generation", None),
+                    )
                 model.l_shape_routability_op.update_same_net_topology(
                     topo_cache=l_shape_inputs.get("same_net_topo_cache"),
                     topo_stats=l_shape_inputs.get("same_net_topo_stats"),
+                )
+            if (
+                fast_egr_mode
+                and "net_overflow_h" in l_shape_inputs
+                and hasattr(model, "update_congestion_net_weights")
+            ):
+                model.update_congestion_net_weights(
+                    l_shape_inputs["net_overflow_h"],
+                    l_shape_inputs["net_overflow_v"],
+                    current_overflow=current_overflow,
                 )
             if (
                 getattr(model.l_shape_routability_op, "wire_width_h", None) is None

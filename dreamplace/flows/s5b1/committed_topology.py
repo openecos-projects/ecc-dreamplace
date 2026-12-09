@@ -91,14 +91,59 @@ def finalize_discrete_window(
 
         # This is the terminal physical stage. Filler is no longer needed and
         # must not be regenerated from the pre-window target density on rebuild.
+        # Keep the GP-selected cell padding tier fixed across rebuild so exact
+        # materialized area accounting matches gp_area.
         fillers_enabled = params.enable_fillers
+        _missing = object()
+        prev_max_u = getattr(params, "cell_padding_max_utilization", _missing)
+        prev_ss_u = getattr(params, "cell_padding_single_side_max_utilization", _missing)
+        baseline = getattr(placedb, "_topology_refresh_param_baseline", None)
+        saved_baseline_padding = None
+        if isinstance(baseline, dict):
+            saved_baseline_padding = (
+                baseline.get("cell_padding_x"),
+                baseline.get("cell_padding_sites"),
+                baseline.get("single_side_cell_padding_flag"),
+            )
+            scale = float(getattr(params, "scale_factor", 1.0) or 1.0)
+            active_pad_x = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
+            active_sites = int(getattr(params, "cell_padding_sites", 0) or 0)
+            if active_sites > 0:
+                baseline["cell_padding_sites"] = active_sites
+                baseline["cell_padding_x"] = 0.0
+            else:
+                baseline["cell_padding_sites"] = 0
+                baseline["cell_padding_x"] = (
+                    active_pad_x / scale if scale > 0.0 else active_pad_x
+                )
+            baseline["single_side_cell_padding_flag"] = int(
+                getattr(params, "single_side_cell_padding_flag", 0) or 0
+            )
         params.enable_fillers = 0
+        params.cell_padding_max_utilization = 0.0
+        params.cell_padding_single_side_max_utilization = 0.0
         try:
             summary["refresh"] = backend.refresh(
                 refresh_mode="full_rebuild", rebuild_mode="full_rebuild",
             )
         finally:
             params.enable_fillers = fillers_enabled
+            if prev_max_u is _missing:
+                if hasattr(params, "cell_padding_max_utilization"):
+                    delattr(params, "cell_padding_max_utilization")
+            else:
+                params.cell_padding_max_utilization = prev_max_u
+            if prev_ss_u is _missing:
+                if hasattr(params, "cell_padding_single_side_max_utilization"):
+                    delattr(params, "cell_padding_single_side_max_utilization")
+            else:
+                params.cell_padding_single_side_max_utilization = prev_ss_u
+            if saved_baseline_padding is not None:
+                (
+                    baseline["cell_padding_x"],
+                    baseline["cell_padding_sites"],
+                    baseline["single_side_cell_padding_flag"],
+                ) = saved_baseline_padding
         if summary["refresh"].get("status") != "ok":
             raise RuntimeError(f"S5B1 terminal full refresh failed: {summary['refresh']}")
         physical_area = float(placedb.total_movable_node_area)

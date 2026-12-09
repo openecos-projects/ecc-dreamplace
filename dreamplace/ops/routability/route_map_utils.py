@@ -34,6 +34,38 @@ def resample_xy_map(map_xy, target_x, target_y):
     return image_yx.squeeze(0).squeeze(0).t().contiguous()
 
 
+def project_xy_map(map_xy, src_bounds, dst_bounds, target_x, target_y):
+    """Area-weighted spatial projection from uniform src_bounds onto uniform dst_bounds."""
+    target_x, target_y = int(target_x), int(target_y)
+    if src_bounds is None or dst_bounds is None:
+        return resample_xy_map(map_xy, target_x, target_y)
+    sxl, syl, sxh, syh = (float(v) for v in src_bounds)
+    dxl, dyl, dxh, dyh = (float(v) for v in dst_bounds)
+    if not (sxh > sxl and syh > syl and dxh > dxl and dyh > dyl):
+        return resample_xy_map(map_xy, target_x, target_y)
+    tol_x = 1e-3 * max(1.0, sxh - sxl)
+    tol_y = 1e-3 * max(1.0, syh - syl)
+    if (abs(sxl - dxl) <= tol_x and abs(sxh - dxh) <= tol_x
+            and abs(syl - dyl) <= tol_y and abs(syh - dyh) <= tol_y):
+        return resample_xy_map(map_xy, target_x, target_y)
+
+    snx, sny = int(map_xy.shape[0]), int(map_xy.shape[1])
+
+    def _axis_weights(slo, shi, sn, dlo, dhi, dn):
+        s_edges = torch.linspace(slo, shi, sn + 1, device=map_xy.device, dtype=torch.float64)
+        d_edges = torch.linspace(dlo, dhi, dn + 1, device=map_xy.device, dtype=torch.float64)
+        left = torch.maximum(d_edges[:-1, None], s_edges[None, :-1])
+        right = torch.minimum(d_edges[1:, None], s_edges[None, 1:])
+        overlap = (right - left).clamp(min=0.0)
+        denom = overlap.sum(dim=1, keepdim=True)
+        weights = torch.where(denom > 0.0, overlap / denom.clamp(min=1e-12), torch.zeros_like(overlap))
+        return weights.to(dtype=map_xy.dtype)
+
+    wx = _axis_weights(sxl, sxh, snx, dxl, dxh, target_x)
+    wy = _axis_weights(syl, syh, sny, dyl, dyh, target_y)
+    return (wx @ map_xy @ wy.t()).contiguous()
+
+
 def build_l_shape_supply_original_maps_from_placedb(
     placedb, params, num_bins_x, num_bins_y, device, dtype
 ):
@@ -269,8 +301,43 @@ def prepare_modularity_maps_from_gpugr(placedb, gpugr_congestion_map_op, pos, ep
     }
 
 
+def prepare_modularity_maps_from_fast_egr(placedb, fast_egr_congestion_map_op, pos, eps=1e-6):
+    """Reduce directional FastEGR maps to the active inflation grid."""
+    result = fast_egr_congestion_map_op.last_result
+    if result is None:
+        raise RuntimeError("FastEGR modularity maps require a completed inflation refresh")
+    target_x = int(getattr(placedb, "num_routing_grids_x", 0) or 0)
+    target_y = int(getattr(placedb, "num_routing_grids_y", 0) or 0)
+    if target_x <= 0 or target_y <= 0:
+        raise RuntimeError(
+            "FastEGR modularity maps require positive routing grid dimensions; got (%d, %d)"
+            % (target_x, target_y)
+        )
+    eps = float(eps)
+
+    src_bounds = getattr(fast_egr_congestion_map_op, "last_src_bounds", None)
+    dst_bounds = getattr(fast_egr_congestion_map_op, "last_dst_bounds", None)
+
+    def combined(name):
+        horizontal = torch.as_tensor(result[name + "_h"], dtype=pos.dtype, device=pos.device)
+        vertical = torch.as_tensor(result[name + "_v"], dtype=pos.dtype, device=pos.device)
+        return project_xy_map(horizontal + vertical, src_bounds, dst_bounds, target_x, target_y)
+
+    capacity = combined("raw_capacity")
+    demand = combined("wire_demand") + combined("via_demand")
+    return {
+        "solver_demand_map": demand.clamp(min=0),
+        "solver_capacity_map": capacity.clamp(min=eps),
+        "local_demand_map": combined("mov_usage"),
+        "global_demand_map": combined("fix_usage"),
+        "capacity_map": capacity,
+    }
+
+
 __all__ = [
+    "prepare_modularity_maps_from_fast_egr",
     "normalize_placedb_name",
+    "project_xy_map",
     "resample_xy_map",
     "build_l_shape_supply_original_maps_from_placedb",
     "split_gpugr_maps_by_direction",

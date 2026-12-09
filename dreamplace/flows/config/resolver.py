@@ -168,6 +168,8 @@ def _resolve_size_parameterization_defaults(params):
 def _set_flow_default(params, name, value, *, force):
     if getattr(params, f"_{name}_explicit", False):
         return
+    if name in (getattr(params, "_fast_egr_top_explicit_keys", None) or ()):
+        return
     if name in {"buffering_fixed_buffer_master", "buffering_fixed_bsu_index"} and getattr(params, name, None) not in (None, ""):
         return
     if name in {
@@ -601,16 +603,19 @@ def apply_flow_defaults(params):
             # by default. A caller selecting sizing/STA/buffering must not
             # inherit that placement-only lane unless explicitly requested.
             params.timing_opt_enabled = 0
+        top_explicit = getattr(params, "_fast_egr_top_explicit_keys", None) or set()
         for name in (
             "routability_opt_flag",
             "l_shape_routability_flag",
+            "fast_egr_l_shape_flag",
             "adjust_gpugr_area_flag",
+            "fast_egr_area_adjust_flag",
             "gpugr_final_eval_flag",
             "enable_net_weighting",
             "pin2pin_net_weighting",
             "joint_segment_virtual_density_enabled",
         ):
-            if not getattr(params, f"_{name}_explicit", False):
+            if not getattr(params, f"_{name}_explicit", False) and name not in top_explicit:
                 setattr(params, name, 0)
     if flow_kind == FlowKind.PLACEMENT:
         configure_timing_placement_carrier(params)
@@ -783,6 +788,18 @@ def apply_flow_defaults(params):
                 raise ValueError(f"{name} must be an integer in [1, {upper_bound}]")
             setattr(params, name, int(value))
         window_defaults = dict(INFLATION_S5B1_DEFAULTS)
+        raw_gp_flag = getattr(params, "global_place_flag", True)
+        gp_enabled = (
+            raw_gp_flag.strip().lower() not in ("", "0", "false", "no", "off")
+            if isinstance(raw_gp_flag, str)
+            else bool(raw_gp_flag)
+        )
+        if (
+            str(getattr(params, "place_io_engine", "ecc") or "ecc").strip().lower() != "ecc"
+            or not gp_enabled
+        ):
+            window_defaults["fast_egr_l_shape_flag"] = 0
+            window_defaults["fast_egr_area_adjust_flag"] = 0
         if (
             _param_enabled(params, "repair_buffering_enable")
             or _param_enabled(params, "openroad_handoff_enable")
@@ -868,6 +885,18 @@ def apply_flow_defaults(params):
     _apply_discrete_net_gradient_defaults(params, flow_kind)
     from dreamplace.flows.config.specs import configure_gr_sizing
 
+    if flow_kind == FlowKind.PLACEMENT:
+        if hasattr(params, "normalize_fast_egr_area_adjust_params"):
+            params.normalize_fast_egr_area_adjust_params()
+        if hasattr(params, "apply_l_shape_routability_preset"):
+            params.apply_l_shape_routability_preset()
+        if hasattr(params, "normalize_params"):
+            params.normalize_params()
+    else:
+        if hasattr(params, "apply_fast_egr_congestion_net_weight_preset"):
+            params.apply_fast_egr_congestion_net_weight_preset()
+        if hasattr(params, "normalize_cell_padding_params"):
+            params.normalize_cell_padding_params()
     configure_gr_sizing(params)
     validate_hold_configuration(params, flow_kind)
     params._flow_defaults_resolved = True

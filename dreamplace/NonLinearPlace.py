@@ -126,6 +126,7 @@ def _param_flag(params, name, default=False):
         return False
     return bool(default)
 
+from dreamplace.ops.routability import fast_egr_adapter
 from dreamplace.ops.routability import gpugr_context
 from dreamplace.ops.routability import route_map_utils
 from dreamplace.ops.routability import route_evaluation
@@ -4274,6 +4275,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             midplace.runtime_ready(self, cooptimization, routability_controller)
         inflation_legalization.validate_params(params)
         validate_ggr_l_shape_topology_params(params)
+        fast_egr_adapter.validate_fast_egr_params(params)
 
         # global placement
         if params.global_place_flag:
@@ -5792,7 +5794,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                     routability_controller.ensure_modularity_inflation_contract(params)
                     adjust_area_flag = True
                     adjust_route_area_flag = (
-                        getattr(params, "adjust_gpugr_area_flag", False)
+                        getattr(params, "fast_egr_area_adjust_flag", False)
+                        or getattr(params, "adjust_gpugr_area_flag", False)
                         or params.adjust_nctugr_area_flag
                         or params.adjust_rudy_area_flag
                     )
@@ -6468,7 +6471,17 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                 low_util_context = None
                                 fixed_target_area = None
                                 if round_adjust_route_area_flag:
-                                    if route_map_source == "gpugr":
+                                    if route_map_source == "fast_egr":
+                                        fast_egr_adapter.sync_route_grid_for_fast_egr(params, placedb, model=model)
+                                        congestion_op = model.op_collections.fast_egr_congestion_map_op
+                                        route_utilization_map = congestion_op(pos)
+                                        gpugr_metrics = getattr(congestion_op, "last_metrics", {}) or {}
+                                        if routability_controller.is_modularity_inflation_enabled(params):
+                                            modularity_maps = route_map_utils.prepare_modularity_maps_from_fast_egr(
+                                                placedb, congestion_op, pos,
+                                                eps=getattr(params, "modularity_active_bin_overflow_eps", 1e-6),
+                                            )
+                                    elif route_map_source == "gpugr":
                                         gpugr_context.sync_route_grid_to_autodmp(
                                             params,
                                             placedb,
@@ -6495,6 +6508,14 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                     else:
                                         route_utilization_map = model.op_collections.route_utilization_map_op(
                                             pos)
+                                    raw_nw_decay = getattr(
+                                        params,
+                                        "fast_egr_congestion_net_weight_inflation_decay",
+                                        0.0,
+                                    )
+                                    nw_decay = 0.0 if raw_nw_decay is None else float(raw_nw_decay)
+                                    if nw_decay < 1.0 and hasattr(model, "relax_congestion_net_weights"):
+                                        model.relax_congestion_net_weights(nw_decay)
                                 if physical_geometry_backup is not None:
                                     inflation_legalization.restore_inflated_geometry(
                                         pos,
@@ -6861,6 +6882,12 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                   self.pos[0].data.clone().cpu().numpy())
                     self.pos[0].data.copy_(
                         self.op_collections.macro_legalize_op(self.pos[0]))
+                    if ((fast_egr_adapter.is_fast_egr_l_shape_enabled(params)
+                            and _param_flag(params, "l_shape_routability_flag", False))
+                            or (fast_egr_adapter.is_fast_egr_area_adjust_enabled(params)
+                                and _param_flag(params, "routability_opt_flag", False))):
+                        gpugr_context.write_back_movable_lpos(self.pos[0], params, placedb)
+                        gpugr_context.invalidate_route_state(placedb)
                     iteration += 1
                     if params.plot_flag:
                         self.plot(params, placedb, iteration,
@@ -7361,6 +7388,12 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 )
                 self.pos[0].data.copy_(
                     self.op_collections.macro_legalize_op(self.pos[0]))
+                if ((fast_egr_adapter.is_fast_egr_l_shape_enabled(params)
+                        and _param_flag(params, "l_shape_routability_flag", False))
+                        or (fast_egr_adapter.is_fast_egr_area_adjust_enabled(params)
+                            and _param_flag(params, "routability_opt_flag", False))):
+                    gpugr_context.write_back_movable_lpos(self.pos[0], params, placedb)
+                    gpugr_context.invalidate_route_state(placedb)
                 routability_controller.after_legalization(
                     model=self._routability_model,
                     position=self.pos[0],

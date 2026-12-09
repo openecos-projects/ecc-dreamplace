@@ -256,19 +256,21 @@ class WeightedAverageWirelength(nn.Module):
         self.netpin_values = None
         self.pin2net_map = pin2net_map
         self.net_weights = net_weights
+        self.cong_net_weights_x = None
+        self.cong_net_weights_y = None
         self.net_mask = net_mask
         self.pin_mask = pin_mask
         self.gamma = gamma
         self.algorithm = algorithm
 
-    def forward(self, pos):
+    def _forward_with_weights(self, pos, net_weights):
         if self.algorithm == 'net-by-net':
             return WeightedAverageWirelengthFunction.apply(
                 pos,
                 self.flat_netpin,
                 self.netpin_start,
                 self.pin2net_map,
-                self.net_weights,
+                net_weights,
                 self.net_mask,
                 self.pin_mask,
                 1.0 / self.gamma  # do not store inv_gamma as gamma is changing
@@ -279,7 +281,7 @@ class WeightedAverageWirelength(nn.Module):
                 self.pin2net_map,
                 self.flat_netpin,
                 self.netpin_start,
-                self.net_weights,
+                net_weights,
                 self.net_mask,
                 self.pin_mask,
                 1.0 / self.gamma  # do not store inv_gamma as gamma is changing
@@ -290,8 +292,32 @@ class WeightedAverageWirelength(nn.Module):
                 self.flat_netpin,
                 self.netpin_start,
                 self.pin2net_map,
-                self.net_weights,
+                net_weights,
                 self.net_mask,
                 self.pin_mask,
                 1.0 / self.gamma  # do not store inv_gamma as gamma is changing
             )
+
+    def forward(self, pos):
+        if self.cong_net_weights_x is not None or self.cong_net_weights_y is not None:
+            base_w = self.net_weights
+            has_base = base_w is not None and base_w.numel() > 0
+            if self.cong_net_weights_x is not None and self.cong_net_weights_x is self.cong_net_weights_y:
+                eff_w = base_w * self.cong_net_weights_x if has_base else self.cong_net_weights_x
+                return self._forward_with_weights(pos, eff_w)
+            wx = (
+                (base_w * self.cong_net_weights_x if has_base else self.cong_net_weights_x)
+                if self.cong_net_weights_x is not None
+                else base_w
+            )
+            wy = (
+                (base_w * self.cong_net_weights_y if has_base else self.cong_net_weights_y)
+                if self.cong_net_weights_y is not None
+                else base_w
+            )
+            half = pos.numel() // 2
+            zeros = pos.new_zeros(half)
+            pos_x = torch.cat((pos[:half], zeros), dim=0)
+            pos_y = torch.cat((zeros, pos[half:]), dim=0)
+            return self._forward_with_weights(pos_x, wx) + self._forward_with_weights(pos_y, wy)
+        return self._forward_with_weights(pos, self.net_weights)

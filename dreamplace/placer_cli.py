@@ -415,7 +415,10 @@ def _load_params_json(path):
     if os.path.exists(schema_path):
         with open(schema_path, "r") as stream:
             schema = json.load(stream)
-        params.fromJson({key: value.get("default") for key, value in schema.items()})
+        params.fromJson(
+            {key: value.get("default") for key, value in schema.items()},
+            _is_schema_defaults=True,
+        )
     params._buffering_mode_explicit = False
     if path:
         with open(path, "r") as stream:

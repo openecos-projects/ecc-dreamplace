@@ -125,8 +125,13 @@ def update_overflow(params, model, pos, iteration, l_shape_policy, cur_metric):
                                     )
                                     density_h_in_tracks = density_map_h / bin_area_local
                                     density_v_in_tracks = density_map_v / bin_area_local
-                                    occupancy_h = density_h_in_tracks + fix_usage_map_h.clamp(min=0.0)
-                                    occupancy_v = density_v_in_tracks + fix_usage_map_v.clamp(min=0.0)
+                                    init_h = fix_usage_map_h.clamp(min=0.0)
+                                    init_v = fix_usage_map_v.clamp(min=0.0)
+                                    if getattr(density_driver, "clamp_initial_density_to_capacity", False):
+                                        init_h = torch.minimum(init_h, supply_original_map_h)
+                                        init_v = torch.minimum(init_v, supply_original_map_v)
+                                    occupancy_h = density_h_in_tracks + init_h
+                                    occupancy_v = density_v_in_tracks + init_v
                                     overflow_h_in_tracks = (
                                         occupancy_h - supply_original_map_h
                                     ).clamp(min=0.0)
@@ -171,7 +176,10 @@ def update_overflow(params, model, pos, iteration, l_shape_policy, cur_metric):
                                         dtype=density_map.dtype,
                                     )
                                     density_in_tracks = density_map / bin_area_local
-                                    occupancy = density_in_tracks + fix_usage_map.clamp(min=0.0)
+                                    init_density = fix_usage_map.clamp(min=0.0)
+                                    if getattr(density_driver, "clamp_initial_density_to_capacity", False):
+                                        init_density = torch.minimum(init_density, supply_original_map)
+                                    occupancy = density_in_tracks + init_density
                                     overflow_in_tracks = (
                                         occupancy - supply_original_map
                                     ).clamp(min=0.0)

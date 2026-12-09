@@ -51,6 +51,8 @@ class RoutabilityController:
     @staticmethod
     def resolve_route_map_source(params):
         """Select the active route map without constructing legacy operators."""
+        if getattr(params, "fast_egr_area_adjust_flag", False):
+            return "fast_egr"
         if getattr(params, "adjust_gpugr_area_flag", False):
             return "gpugr"
         if getattr(params, "adjust_nctugr_area_flag", False):
@@ -74,15 +76,16 @@ class RoutabilityController:
             raise RuntimeError("modularity_inflation_flag=1 requires routability_opt_flag=1")
         if not getattr(params, "modularity_require_gpugr_flag", 1):
             return
-        if not getattr(params, "adjust_gpugr_area_flag", False):
-            raise RuntimeError("modularity_inflation_flag=1 requires adjust_gpugr_area_flag=1")
+        if not (getattr(params, "adjust_gpugr_area_flag", False)
+                or getattr(params, "fast_egr_area_adjust_flag", False)):
+            raise RuntimeError("modularity_inflation_flag=1 requires adjust_gpugr_area_flag=1 or fast_egr_area_adjust_flag=1")
         if getattr(params, "adjust_nctugr_area_flag", False):
             raise RuntimeError("modularity_inflation_flag=1 does not support adjust_nctugr_area_flag=1")
         if getattr(params, "adjust_rudy_area_flag", False):
             raise RuntimeError("modularity_inflation_flag=1 does not support adjust_rudy_area_flag=1")
-        if route_map_source is not None and route_map_source != "gpugr":
+        if route_map_source is not None and route_map_source not in ("gpugr", "fast_egr"):
             raise RuntimeError(
-                "modularity_inflation_flag=1 requires gpugr route source, got %s"
+                "modularity_inflation_flag=1 requires gpugr or fast_egr route source, got %s"
                 % route_map_source
             )
 

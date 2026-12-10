@@ -24,6 +24,7 @@ from dreamplace.flows.gp.continuation import (
     names,
 )
 import logging
+import os
 import resource
 from pathlib import Path
 from dreamplace.flows.gp.continuation import capture_warm_schedule_state
@@ -393,7 +394,7 @@ def step_record(placer, placedb, model, metric, overflow, step, elapsed_ms, buff
     inflation = getattr(model, "inflation_state", None)
     if inflation is not None:
         result["inflation_rounds_completed"] = int(inflation.num_area_adjust)
-    result["buffer_positions"] = [
+    buffer_positions = [
         {
             "name": entry["name"],
             "position": [
@@ -415,6 +416,15 @@ def step_record(placer, placedb, model, metric, overflow, step, elapsed_ms, buff
         }
         for entry in buffers
     ]
+    moved_count = sum(1 for entry in buffer_positions if entry["moved"])
+    outside_count = sum(1 for entry in buffer_positions if not entry["inside_placement_boundary"])
+    result["buffer_positions_summary"] = {
+        "total": len(buffer_positions),
+        "moved_count": moved_count,
+        "outside_boundary_count": outside_count,
+    }
+    if _full_handoff_enabled():
+        result["buffer_positions"] = buffer_positions
     if not bool(torch.isfinite(placer.pos[0]).all()):
         raise RuntimeError("post-handoff optimizer produced non-finite positions")
     expected_fixed = fixed_positions(placedb)
@@ -422,6 +432,67 @@ def step_record(placer, placedb, model, metric, overflow, step, elapsed_ms, buff
         raise RuntimeError("post-handoff optimizer moved a fixed position")
     result["fixed_positions_checked"] = len(expected_fixed)
     return result
+
+
+def _full_handoff_enabled() -> bool:
+    return os.environ.get("ECC_DREAMPLACE_FULL_HANDOFF", "").strip().lower() in {"1", "true"}
+
+
+def _summarize_repair_stage(stage: dict) -> dict:
+    stages = stage.get("stages")
+    stage_summary = {}
+    if isinstance(stages, dict):
+        for name, item in stages.items():
+            if not isinstance(item, dict):
+                continue
+            stage_summary[name] = {
+                key: value
+                for key, value in item.items()
+                if key
+                not in {
+                    "plan",
+                    "actions",
+                    "accepted_actions",
+                    "commit_payload",
+                    "commit",
+                    "timing_before_electrical",
+                    "timing_after_electrical",
+                }
+            }
+    return {
+        "status": stage.get("status"),
+        "mode": stage.get("mode"),
+        "artifact_path": stage.get("artifact_path"),
+        "stages": stage_summary,
+    }
+
+
+def _summarize_native_commits(commits: dict) -> dict:
+    if _full_handoff_enabled():
+        return dict(commits)
+    summarized = {}
+    for name, payload in commits.items():
+        if not isinstance(payload, dict):
+            summarized[name] = payload
+            continue
+        compact_entry = {}
+        for key, value in payload.items():
+            if isinstance(value, list) and key.endswith("_names"):
+                compact_entry[key[: -len("_names")] + "_count"] = len(value)
+            else:
+                compact_entry[key] = value
+        summarized[name] = compact_entry
+    return summarized
+
+
+def _summarize_runtime_views(views: dict) -> dict:
+    if _full_handoff_enabled():
+        return views
+    summarized = dict(views)
+    new_buffers = summarized.pop("new_buffers", None)
+    if isinstance(new_buffers, list):
+        summarized["new_buffer_count"] = len(new_buffers)
+    return summarized
 
 
 class MidplaceRepairSession:
@@ -490,12 +561,12 @@ class MidplaceRepairSession:
             for key, value in self.profile.timings_ms.items()
             if key in {"placedb_rebuild_ms", "fresh_placer_build_ms", "continuation_seed_ms"}
         }
-        self.record["native_commits"] = dict(self.profile.commits)
+        self.record["native_commits"] = _summarize_native_commits(self.profile.commits)
         self.record["rss_peak_kib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(self.path.suffix + ".tmp")
         temporary.write_text(
-            json.dumps(self.record, indent=2, sort_keys=True, default=plain) + "\n"
+            json.dumps(self.record, separators=(",", ":"), sort_keys=True, default=plain) + "\n"
         )
         temporary.replace(self.path)
 
@@ -516,7 +587,7 @@ class MidplaceRepairSession:
                     "new movable buffer count differs from committed insertion count"
                 )
             self.buffers = views["new_buffers"]
-            self.record["runtime_views"] = views
+            self.record["runtime_views"] = _summarize_runtime_views(views)
         with self.profile.measure("continuation_seed_validation_ms"):
             self.record["position_continuity"] = validate_position_seed(
                 placer, self.engine.placedb, self.seed
@@ -582,16 +653,13 @@ class MidplaceRepairSession:
                 self.write()
             if self.config.bounded_steps and self.continuation_steps >= self.config.bounded_steps:
                 if self.buffers and not any(
-                    entry["moved"]
+                    step["buffer_positions_summary"]["moved_count"] > 0
                     for step in self.record["steps"]
-                    for entry in step["buffer_positions"]
                 ):
                     raise RuntimeError(
                         "inserted buffers did not participate in bounded position updates"
                     )
-                if any(
-                    not entry["inside_placement_boundary"] for entry in record["buffer_positions"]
-                ):
+                if record["buffer_positions_summary"]["outside_boundary_count"] > 0:
                     self.profile.failure_stage = "post_handoff_boundary_failed"
                     raise RuntimeError("inserted buffer left the placement boundary")
                 self.record.update(status="bounded_completed", gate_tier="B", gate_status="passed")
@@ -809,7 +877,7 @@ class MidplaceRepairSession:
             profile=self.profile,
             **stage_kwargs,
         )
-        self.record["repair"] = stage
+        self.record["repair"] = stage if _full_handoff_enabled() else _summarize_repair_stage(stage)
         if stage["status"] != "ok":
             self.profile.failure_stage = (
                 "native_commit_failed"

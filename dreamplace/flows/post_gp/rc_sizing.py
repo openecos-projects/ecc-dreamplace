@@ -8,6 +8,7 @@ router; the terminal invocation parses the committed DEF into a new router DB.
 import copy
 import hashlib
 import json
+import logging
 import re
 import time
 from dataclasses import dataclass, replace
@@ -23,9 +24,12 @@ from dreamplace.ops.routability.gpugr_context import compute_route_grid_like_xpl
 
 
 __all__ = [
+    "exclude_bidirectional_inout_driver_conflicts",
     "prepare_spef_sizing",
     "resolve_spef_input",
 ]
+
+logger = logging.getLogger(__name__)
 
 
 def _names(values):
@@ -162,6 +166,65 @@ def compute_placedb_geometry_sha256(placedb) -> str:
     return geometry_hash.hexdigest()
 
 
+def exclude_bidirectional_inout_driver_conflicts(
+    pack: dict,
+    mapping: PinMapping,
+) -> tuple[PinMapping, list[str]]:
+    """Exclude eligible nets where a top-level bidirectional IO port conflicts
+    with an internal physical driver.
+
+    A bidirectional top-level INOUT port connected to an internal output pin
+    can be marked as the net driver in PyDB while native GR marks the internal
+    cell output as ``pin_is_driver=1``.  Leave those multi-directional nets on
+    the existing fallback RC estimator instead of aborting GR tree packing.
+    """
+    pin_is_driver = pack.get("pin_is_driver")
+    pin_net = pack.get("pin_net")
+    pin_names_raw = pack.get("pin_names")
+    net_names_raw = pack.get("net_names")
+    if (
+        pin_is_driver is None
+        or pin_net is None
+        or pin_names_raw is None
+        or net_names_raw is None
+    ):
+        return mapping, []
+    driver_route_pins = np.flatnonzero(np.asarray(pin_is_driver, dtype=np.int64))
+    if driver_route_pins.size == 0:
+        return mapping, []
+    route_pin_net = np.asarray(pin_net, dtype=np.int64)
+    route_pin_names = _names(pin_names_raw)
+    route_net_names = _names(net_names_raw)
+    eligible = mapping.eligible_nets.clone()
+    py_drivers = mapping.driver_pin.tolist()
+    py_pin_id_to_name: dict[int, str] | None = None
+    excluded_names: list[str] = []
+    for route_pin_idx in driver_route_pins.tolist():
+        route_net_idx = int(route_pin_net[route_pin_idx])
+        if route_net_idx < 0 or route_net_idx >= len(route_net_names):
+            continue
+        net_name = route_net_names[route_net_idx]
+        py_net_id = mapping.net_names.get(net_name)
+        if py_net_id is None or not bool(eligible[py_net_id].item()):
+            continue
+        py_drv_pin = int(py_drivers[py_net_id])
+        if py_drv_pin < 0:
+            continue
+        native_drv_name = route_pin_names[route_pin_idx]
+        native_py_pin = mapping.pin_names.get(native_drv_name)
+        if native_py_pin == py_drv_pin:
+            continue
+        if py_pin_id_to_name is None:
+            py_pin_id_to_name = {pid: pname for pname, pid in mapping.pin_names.items()}
+        py_drv_name = py_pin_id_to_name.get(py_drv_pin, "")
+        if (":" not in native_drv_name) or (":" not in py_drv_name):
+            eligible[py_net_id] = False
+            excluded_names.append(net_name)
+    if not excluded_names:
+        return mapping, []
+    return replace(mapping, eligible_nets=eligible), excluded_names
+
+
 def prepare_gr_sizing(params, placedb):
     started = time.perf_counter()
     lefs = list(params.lef_input)
@@ -188,6 +251,13 @@ def prepare_gr_sizing(params, placedb):
     routing_seconds = time.perf_counter() - started
     pack = routed["timing_route_pack"]
     mapping = build_signal_pin_mapping(params, placedb)
+    mapping, excluded_inout_nets = exclude_bidirectional_inout_driver_conflicts(pack, mapping)
+    if excluded_inout_nets:
+        logger.info(
+            "GR sizing excluded %d bidirectional IO driver-conflict net(s) to fallback RC: %s",
+            len(excluded_inout_nets),
+            ", ".join(excluded_inout_nets[:8]),
+        )
     identity = RouteIdentity(
         _file_hash(params.def_input),
         compute_placedb_geometry_sha256(placedb),
@@ -236,6 +306,7 @@ def prepare_gr_sizing(params, placedb):
         "covered_pins": tree.valid_pin_ids.numel(),
         "eligible_nets": tree.net_ids.numel(),
         "filtered_nets": tree.filtered_net_count,
+        "filtered_inout_driver_conflict_net_count": len(excluded_inout_nets),
         "wire_cap_pf": float(tree.wire_cap.sum()),
         "parser_cache_hit": bool(routed["metrics"]["parser_cache_hit"]),
         "threads": params.num_threads,

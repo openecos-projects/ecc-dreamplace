@@ -37,6 +37,7 @@ from dreamplace.ops.placeio_ecc.export_options import (
 datatypes = {'float32': np.float32, 'float64': np.float64}
 
 MAX_MOVABLE_UTILIZATION = 0.99
+MAX_LEGALIZATION_UTILIZATION = 1.0
 
 
 SUPPORTED_PLACEDB_REBUILD_MODES = ("topo", "all")
@@ -205,13 +206,33 @@ def _gate_sizeable_families_by_runtime_arc_schema(
         "disabled_families": disabled,
     }
 
-MAX_MOVABLE_UTILIZATION = 0.99
-
-
 def _is_enabled_param(value):
     if isinstance(value, str):
         return value.strip().lower() not in ("", "0", "false", "no", "off")
     return bool(value)
+
+
+def resolve_max_movable_utilization(params) -> float:
+    """Return the movable utilization limit for the active placement mode.
+
+    Global placement keeps density-smoothing headroom (0.99), whereas
+    legalization-only runs (global_place_flag=0) allow up to 1.00 so dense
+    legalized or post-sizing placements can enter legality verification and
+    legalization without false rejection.
+    """
+    if not _is_enabled_param(getattr(params, "global_place_flag", 1)):
+        return MAX_LEGALIZATION_UTILIZATION
+    return MAX_MOVABLE_UTILIZATION
+
+
+def validate_movable_utilization(utilization: float, params) -> float:
+    max_utilization = resolve_max_movable_utilization(params)
+    if utilization > max_utilization:
+        raise RuntimeError(
+            f"utilization {utilization * 100.0:.2f}% is larger than the "
+            f"{max_utilization * 100.0:.2f}% limit. Please change the core size."
+        )
+    return max_utilization
 
 
 def _pow2_floor(value):
@@ -5516,12 +5537,7 @@ row height = %g, site width = %g
             params.target_density,
         )
 
-        if utilization > MAX_MOVABLE_UTILIZATION:
-            raise RuntimeError(
-                "utilization %.2f%% is larger than the %.2f%% limit. "
-                "Please change the core size."
-                % (utilization * 100.0, MAX_MOVABLE_UTILIZATION * 100.0)
-            )
+        validate_movable_utilization(utilization, params)
 
         # calculate fence region virtual macro
         if len(self.regions) > 0 and (

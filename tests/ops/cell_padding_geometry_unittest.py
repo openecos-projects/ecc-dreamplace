@@ -4,9 +4,12 @@ from types import SimpleNamespace
 import numpy as np
 
 from dreamplace.macroPlaceDB import (
+    MAX_LEGALIZATION_UTILIZATION,
     MAX_MOVABLE_UTILIZATION,
     MacroPlaceDB,
     compute_auto_bin_counts,
+    resolve_max_movable_utilization,
+    validate_movable_utilization,
 )
 
 
@@ -338,6 +341,29 @@ class CellPaddingGeometryTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             Params().fromJson({"cell_padding_sites": -1})
+
+    def test_legalization_only_mode_allows_utilization_up_to_100_percent(self):
+        gp_params = SimpleNamespace(global_place_flag=1, legalize_flag=1)
+        leg_params = SimpleNamespace(global_place_flag=0, legalize_flag=1)
+        default_params = SimpleNamespace()
+
+        self.assertEqual(resolve_max_movable_utilization(gp_params), MAX_MOVABLE_UTILIZATION)
+        self.assertEqual(resolve_max_movable_utilization(default_params), MAX_MOVABLE_UTILIZATION)
+        self.assertEqual(
+            resolve_max_movable_utilization(leg_params), MAX_LEGALIZATION_UTILIZATION
+        )
+
+        # 99.45% is rejected in global placement, allowed in legalization-only mode.
+        with self.assertRaisesRegex(RuntimeError, r"99\.00% limit"):
+            validate_movable_utilization(0.9945, gp_params)
+        self.assertEqual(
+            validate_movable_utilization(0.9945, leg_params), MAX_LEGALIZATION_UTILIZATION
+        )
+        self.assertEqual(
+            validate_movable_utilization(1.0, leg_params), MAX_LEGALIZATION_UTILIZATION
+        )
+        with self.assertRaisesRegex(RuntimeError, r"100\.00% limit"):
+            validate_movable_utilization(1.0001, leg_params)
 
 
 if __name__ == "__main__":

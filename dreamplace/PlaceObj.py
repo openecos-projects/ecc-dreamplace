@@ -76,6 +76,7 @@ from dreamplace.ops.rc_timing.rc_timing import RCTiming
 from dreamplace.BasicPlace import PlaceDataCollection
 from dreamplace.ops.routability.plot_map import plot_node_grad_directions
 from dreamplace.ops.routability.profile_timing import l_shape_log_verbose, profile_scope
+from dreamplace.ops.routability.fast_egr_adapter import FastEGRAreaAdjust
 from dreamplace.ops.routability.l_shape_gradient import apply_l_shape_gradient
 from dreamplace.ops.routability.l_shape_telemetry import reset_l_shape_gradient_telemetry
 from dreamplace.ops.routability import enhanced_inflation_controller
@@ -1207,6 +1208,9 @@ class PlaceObj(nn.Module):
             self.op_collections.gpugr_congestion_map_op = (
                 self.build_gpugr_congestion_map(
                     params, placedb, self.data_collections)
+            )
+            self.op_collections.fast_egr_congestion_map_op = FastEGRAreaAdjust(
+                params, placedb, self.op_collections.pin_pos_op
             )
             # adjust instance area with congestion map
             self.op_collections.adjust_node_area_op = self.build_adjust_node_area(

@@ -583,6 +583,64 @@ def resolved_params_manifest(params):
     }
 
 
+_PADDING_CAPS = {
+    "cell_padding_max_utilization": 0.88,
+    "cell_padding_single_side_max_utilization": 0.90,
+}
+GP_DEFAULT_KEYS = ("fast_egr_l_shape_flag", "fast_egr_area_adjust_flag", *_PADDING_CAPS)
+
+
+def apply_fast_egr_defaults(params):
+    """Apply flow-specific FastEGR and padding defaults."""
+    def enabled(name, default=False):
+        value = getattr(params, name, default)
+        if isinstance(value, str):
+            return value.strip().lower() not in ("", "0", "false", "no", "off")
+        return bool(value)
+
+    flow = (
+        getattr(params, "flow_kind", None)
+        or getattr(params, "flow", None)
+        or "placement"
+    )
+    gp = (
+        flow == "placement"
+        and enabled("global_place_flag", True)
+        and not any(enabled(k) for k in ("macro_only", "macro_place_flag"))
+    )
+    ecc = getattr(params, "place_io_engine", "") == "ecc"
+    if gp and ecc:
+        _set_default_if_missing(params, "l_shape_update_interval", 30)
+    other_inflation = not enabled("adjust_gpugr_area_flag") and any(
+        enabled(k)
+        for k in (
+            "adjust_rudy_area_flag",
+            "adjust_nctugr_area_flag",
+            "adjust_pin_area_flag",
+        )
+    )
+    defaults = {
+        "fast_egr_l_shape_flag": ecc and not enabled("l_shape_use_ggr_topology"),
+        "fast_egr_area_adjust_flag": ecc and not other_inflation,
+    }
+    adaptive = gp and ecc and enabled("routability_opt_flag")
+    for name in GP_DEFAULT_KEYS:
+        # Preserve explicit overrides across successive config loads.
+        marker = f"_{name}_explicit"
+        explicit = getattr(params, marker, hasattr(params, name))
+        setattr(params, marker, explicit)
+        if name in defaults:
+            value = enabled(name) if explicit else defaults[name]
+            setattr(params, name, int(gp and value))
+        else:
+            raw = getattr(params, name, None) if explicit else None
+            cap = _PADDING_CAPS[name] if adaptive else 0.0
+            value = cap if raw is None else float(raw)
+            if not math.isfinite(value) or not 0 <= value <= 1:
+                raise ValueError(f"{name} must be finite and in [0, 1]")
+            setattr(params, name, value)
+
+
 def apply_flow_defaults(params):
     normalize_timing_opt_params(params)
     explicit_flow = getattr(params, "flow_kind", None) or getattr(params, "flow", None)
@@ -868,6 +926,7 @@ def apply_flow_defaults(params):
     _apply_discrete_net_gradient_defaults(params, flow_kind)
     from dreamplace.flows.config.specs import configure_gr_sizing
 
+    apply_fast_egr_defaults(params)
     configure_gr_sizing(params)
     validate_hold_configuration(params, flow_kind)
     params._flow_defaults_resolved = True

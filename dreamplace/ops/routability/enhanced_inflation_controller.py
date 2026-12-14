@@ -604,7 +604,8 @@ def get_area_adjust_flags(params) -> Dict[str, bool]:
     return {
         "adjust_area_flag": True,
         "adjust_route_area_flag": bool(
-            getattr(params, "adjust_gpugr_area_flag", False)
+            getattr(params, "fast_egr_area_adjust_flag", False)
+            or getattr(params, "adjust_gpugr_area_flag", False)
             or getattr(params, "adjust_nctugr_area_flag", False)
             or getattr(params, "adjust_rudy_area_flag", False)
         ),

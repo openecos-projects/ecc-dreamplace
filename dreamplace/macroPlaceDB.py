@@ -3856,9 +3856,13 @@ class MacroPlaceDB(object):
             )
         if not getattr(params, "modularity_require_gpugr_flag", 1):
             return
-        if not getattr(params, "adjust_gpugr_area_flag", False):
+        if not (
+            getattr(params, "adjust_gpugr_area_flag", False)
+            or getattr(params, "fast_egr_area_adjust_flag", False)
+        ):
             raise RuntimeError(
-                "modularity_inflation_flag=1 requires adjust_gpugr_area_flag=1"
+                "modularity_inflation_flag=1 requires "
+                "adjust_gpugr_area_flag=1 or fast_egr_area_adjust_flag=1"
             )
         if getattr(params, "adjust_nctugr_area_flag", False):
             raise RuntimeError(
@@ -5852,30 +5856,51 @@ row height = %g, site width = %g
         )
         placeable_area = getattr(self, "total_space_area", None)
         if placeable_area is not None and np.isfinite(placeable_area):
-            max_movable_area = MAX_MOVABLE_UTILIZATION * float(placeable_area)
+            symmetric_cap = getattr(params, "cell_padding_max_utilization", 0.0)
+            single_cap = getattr(
+                params, "cell_padding_single_side_max_utilization", 0.0
+            )
+            cap = single_cap if pad_sides == 1 and single_cap else symmetric_cap
+            cap = min(cap or MAX_MOVABLE_UTILIZATION, MAX_MOVABLE_UTILIZATION)
+            max_movable_area = cap * float(placeable_area)
             if padded_movable_area > max_movable_area:
                 total_movable_height = float(np.sum(movable_size_y))
-                if total_movable_height > 0:
-                    max_padding = max(
-                        (max_movable_area - movable_area)
-                        / (pad_sides * total_movable_height),
-                        0.0,
+
+                def fit_padding(limit, sides):
+                    if total_movable_height <= 0:
+                        return 0.0
+                    space = max(limit * float(placeable_area) - movable_area, 0.0)
+                    width = space / (sides * total_movable_height)
+                    return min(
+                        requested_padding, self.crop_to_site(width, "x", mode="down")
                     )
+
+                padding = fit_padding(cap, pad_sides)
+                if not padding and pad_sides == 2 and single_cap:
+                    # Cap one-sided padding at the width that fits on both sides.
+                    legacy_padding = requested_padding
+                    if padded_movable_area > MAX_MOVABLE_UTILIZATION * float(
+                        placeable_area
+                    ):
+                        legacy_padding = fit_padding(MAX_MOVABLE_UTILIZATION, 2)
                     padding = min(
-                        padding,
-                        self.crop_to_site(max_padding, "x", mode="down"),
+                        legacy_padding,
+                        fit_padding(min(single_cap, MAX_MOVABLE_UTILIZATION), 1),
                     )
-                else:
-                    padding = 0.0
+                    if padding > 0:
+                        params.single_side_cell_padding_flag = 1
+                        pad_sides = 1.0
 
                 logging.warning(
                     "cell_padding_x %g would increase movable area to %g, "
-                    "above the %g * placeable-area limit (%g); reducing it to %g",
+                    "above the %g * placeable-area limit (%g); "
+                    "reducing it to %g (sides=%g)",
                     requested_padding,
                     padded_movable_area,
-                    MAX_MOVABLE_UTILIZATION,
+                    cap,
                     max_movable_area,
                     padding,
+                    pad_sides,
                 )
                 params.cell_padding_x = padding
                 self.cell_padding_x = padding

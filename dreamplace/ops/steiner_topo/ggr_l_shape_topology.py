@@ -29,23 +29,34 @@ REQUIRED_METADATA = (
 )
 
 
+def _flag_enabled(params, name, default=False):
+    from dreamplace.ops.routability.fast_egr_adapter import as_bool
+
+    return as_bool(getattr(params, name, default), default)
+
+
 def use_ggr_l_shape_topology(params):
-    return bool(getattr(params, "l_shape_use_ggr_topology", False))
+    return _flag_enabled(params, "l_shape_use_ggr_topology", False)
 
 
 def validate_ggr_l_shape_topology_params(params):
-    capacity_al_enable = bool(getattr(params, "l_shape_capacity_al_enable", False))
+    capacity_al_enable = _flag_enabled(params, "l_shape_capacity_al_enable", False)
     if capacity_al_enable and not use_ggr_l_shape_topology(params):
         raise RuntimeError(
             "l_shape_capacity_al_enable requires l_shape_use_ggr_topology=1"
         )
     if not use_ggr_l_shape_topology(params):
         return
-    if not bool(getattr(params, "l_direction_use_gpugr", False)):
+    from dreamplace.ops.routability.fast_egr_adapter import is_fast_egr_l_shape_enabled
+    if is_fast_egr_l_shape_enabled(params):
+        raise RuntimeError(
+            "l_shape_use_ggr_topology is incompatible with fast_egr_l_shape_flag=1"
+        )
+    if not _flag_enabled(params, "l_direction_use_gpugr", False):
         raise RuntimeError(
             "l_shape_use_ggr_topology requires l_direction_use_gpugr=1"
         )
-    if bool(getattr(params, "soft_l_assignment", False)):
+    if _flag_enabled(params, "soft_l_assignment", False):
         raise RuntimeError(
             "l_shape_use_ggr_topology is incompatible with soft_l_assignment=1"
         )

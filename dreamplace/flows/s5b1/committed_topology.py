@@ -2,6 +2,7 @@
 
 
 import copy
+from contextlib import contextmanager
 import logging
 import math
 import os
@@ -40,6 +41,38 @@ def validate_materialized_area(physical_area, summary, accepted, area_policy):
     else:
         raise ValueError(f"unknown materialization area policy: {area_policy!r}")
     summary["materialized_area_consistency"] = area_policy.value
+
+
+@contextmanager
+def _keep_gp_padding(params, placedb):
+    """Keep the GP padding tier when rebuilding after buffer insertion."""
+    baseline = getattr(placedb, "_topology_refresh_param_baseline", None)
+    symmetric = getattr(params, "cell_padding_max_utilization", 0.0)
+    single = getattr(params, "cell_padding_single_side_max_utilization", 0.0)
+    if not isinstance(baseline, dict) or not (symmetric or single):
+        yield
+        return
+
+    sites = int(getattr(params, "cell_padding_sites", 0) or 0)
+    scale = float(getattr(params, "scale_factor", 1.0) or 1.0)
+    width = float(getattr(params, "cell_padding_x", 0.0) or 0.0)
+    # Rebuild expects an integer site count or an unscaled width.
+    placedb._topology_refresh_param_baseline = dict(
+        baseline,
+        cell_padding_sites=sites,
+        cell_padding_x=0.0 if sites else width / scale,
+        single_side_cell_padding_flag=getattr(
+            params, "single_side_cell_padding_flag", 0
+        ),
+    )
+    params.cell_padding_max_utilization = 0.0
+    params.cell_padding_single_side_max_utilization = 0.0
+    try:
+        yield
+    finally:
+        placedb._topology_refresh_param_baseline = baseline
+        params.cell_padding_max_utilization = symmetric
+        params.cell_padding_single_side_max_utilization = single
 
 
 def finalize_discrete_window(
@@ -94,9 +127,11 @@ def finalize_discrete_window(
         fillers_enabled = params.enable_fillers
         params.enable_fillers = 0
         try:
-            summary["refresh"] = backend.refresh(
-                refresh_mode="full_rebuild", rebuild_mode="full_rebuild",
-            )
+            with _keep_gp_padding(params, placedb):
+                summary["refresh"] = backend.refresh(
+                    refresh_mode="full_rebuild",
+                    rebuild_mode="full_rebuild",
+                )
         finally:
             params.enable_fillers = fillers_enabled
         if summary["refresh"].get("status") != "ok":

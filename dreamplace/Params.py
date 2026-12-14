@@ -25,9 +25,17 @@ import json
 import math
 import logging
 from collections import OrderedDict
+from functools import lru_cache
 import pdb
 
+from dreamplace.flows.config.resolver import GP_DEFAULT_KEYS, apply_fast_egr_defaults
 from dreamplace.flows.config.specs import is_legacy_timing_opt_name, normalize_timing_opt_params
+
+
+@lru_cache(maxsize=1)
+def _schema_defaults():
+    with open(os.path.join(os.path.dirname(__file__), "params.json")) as stream:
+        return {key: spec.get("default") for key, spec in json.load(stream).items()}
 
 
 class Params:
@@ -139,18 +147,22 @@ class Params:
 
     def apply_l_shape_routability_preset(self):
         """
-        Fill conservative hard-GGR L-shape defaults only when L-shape routability
+        Fill hard L-shape defaults only when L-shape routability
         is enabled. Explicit user values are preserved.
         """
         if not self._is_enabled(getattr(self, "l_shape_routability_flag", False)):
             return
 
+        # FastEGR uses FLUTE topology by default.
+        use_fast_egr = self._is_enabled(getattr(self, "fast_egr_l_shape_flag", 0))
+        default_ggr = int(not use_fast_egr)
+        use_ggr = self._is_enabled(
+            getattr(self, "l_shape_use_ggr_topology", default_ggr)
+        )
         defaults = {
             "l_direction_use_gpugr": 1,
-            "l_shape_use_ggr_topology": 1,
-            "l_shape_capacity_al_enable": int(self._is_enabled(
-                getattr(self, "l_shape_use_ggr_topology", 1)
-            )),
+            "l_shape_use_ggr_topology": default_ggr,
+            "l_shape_capacity_al_enable": int(use_ggr),
             "soft_l_assignment": 0,
             "l_shape_grad_target_ratio": 0.1,
             "l_shape_grad_target_ratio_max": 0.1,
@@ -490,7 +502,22 @@ class Params:
             else:
                 raise ValueError("%s must be 0 or 1" % flag_name)
 
+    def normalize_fast_egr_params(self):
+        for name, choices in (
+            (
+                "fast_egr_area_adjust_congestion_mode",
+                ("max_hv", "max_hv_effective", "union"),
+            ),
+            ("fast_egr_area_adjust_grid_mode", ("placement", "route_grid")),
+            ("fast_egr_area_adjust_bbox_mode", ("die", "core")),
+        ):
+            value = getattr(self, name, choices[0])
+            if not isinstance(value, str) or value.strip().lower() not in choices:
+                raise ValueError("%s must be one of %s" % (name, ", ".join(choices)))
+            setattr(self, name, value.strip().lower())
+
     def normalize_params(self):
+        self.normalize_fast_egr_params()
         self.normalize_removed_l_shape_weight_schedule()
         self.normalize_iopin_density_weight()
         self.normalize_m2_pg_rail_density_weight()
@@ -511,8 +538,15 @@ class Params:
         """
         @brief load from json
         """
+        # Schema defaults must remain overridable by the selected flow.
+        schema_only = (
+            all(key in data for key in GP_DEFAULT_KEYS) and data == _schema_defaults()
+        )
         for key, value in data.items():
             self.__dict__[key] = value
+            if key in GP_DEFAULT_KEYS:
+                setattr(self, f"_{key}_explicit", not schema_only)
+        apply_fast_egr_defaults(self)
         self.apply_l_shape_routability_preset()
         self.normalize_params()
 
@@ -576,12 +610,9 @@ class Params:
         """
         @brief load from command line
         """
-        for key, value in (
+        self.fromJson(dict(
             (k.lstrip("--"), v) for k, v in (arg.split("=") for arg in args)
-        ):
-            self.__dict__[key] = value
-        self.apply_l_shape_routability_preset()
-        self.normalize_params()
+        ))
 
     def update(self, params):
         """

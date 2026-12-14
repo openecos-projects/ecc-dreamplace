@@ -129,7 +129,9 @@ def _write_stage_artifact(stage, artifact_dir):
         return
     path = Path(artifact_dir) / "repair_buffering_stage.json"
     stage["artifact_path"] = str(path)
-    path.write_text(json.dumps(stage, indent=2, sort_keys=True, default=str) + "\n")
+    path.write_text(
+        json.dumps(stage, separators=(",", ":"), sort_keys=True, default=str) + "\n"
+    )
 
 
 def _rebuild_placement(placedb, raw_db):

@@ -266,10 +266,10 @@ def _size_signature(placedb, model):
     return count, digest.digest()
 
 
-def _ignored_net_ids(placedb):
+def _ignored_net_ids(placedb, *, net2pin_start=None, max_net_degree=0):
     from dreamplace.ops.buffer_insertion.net_eligibility import clock_net_ids
 
-    ignored_ids = clock_net_ids(placedb)
+    ignored_ids = set(clock_net_ids(placedb))
     mapping = getattr(placedb, "net_name2id_map", {})
     names = getattr(placedb, "clock_net_names", ())
     if names is not None and mapping:
@@ -278,6 +278,13 @@ def _ignored_net_ids(placedb):
             net_id = mapping.get(name, mapping.get(name.encode()))
             if net_id is not None:
                 ignored_ids.add(int(net_id))
+    degree_limit = int(max_net_degree) if max_net_degree is not None else 0
+    if degree_limit > 0 and net2pin_start is not None:
+        starts = np.asarray(net2pin_start, dtype=np.int64)
+        if starts.ndim == 1 and starts.size > 1:
+            high_deg = np.flatnonzero(np.diff(starts) > degree_limit)
+            if high_deg.size:
+                ignored_ids.update(int(i) for i in high_deg)
     return np.array(sorted(i for i in ignored_ids if i >= 0), dtype=np.int32)
 
 
@@ -559,6 +566,11 @@ def _extract_live_pin_inputs(params, placedb, pin_pos_op, pos):
     return pin_x, pin_y, pin_movable
 
 
+def _area_adjust_ignore_net_degree(params):
+    value = getattr(params, "fast_egr_area_adjust_ignore_net_degree", 100)
+    return 100 if value is None else int(value)
+
+
 def _area_adjust_refresh_config(params):
     def option(name, default):
         value = getattr(params, "fast_egr_area_adjust_" + name, default)
@@ -588,7 +600,6 @@ def _area_adjust_refresh_config(params):
         pin_via_bottom_coeff=float(option("pin_via_bottom_coeff", 2.0)),
         pin_via_orth_coeff=float(option("pin_via_orth_coeff", 1.6)),
         num_iters=int(option("num_iters", 3)),
-        ignore_net_degree=int(option("ignore_net_degree", 100)),
     )
     return config
 
@@ -634,13 +645,18 @@ class FastEGRAreaAdjust:
             )
         config = _area_adjust_refresh_config(self.params)
         config["inflation_congestion_mode"] = mode_map[mode]
+        flat_net2pin_start = _array(db.flat_net2pin_start_map, np.int32)
         result = session.refresh(
             pin_x=pin_x,
             pin_y=pin_y,
             flat_net2pin=_array(db.flat_net2pin_map, np.int32),
-            flat_net2pin_start=_array(db.flat_net2pin_start_map, np.int32),
+            flat_net2pin_start=flat_net2pin_start,
             pin_movable=pin_movable,
-            ignored_net_ids=_ignored_net_ids(db),
+            ignored_net_ids=_ignored_net_ids(
+                db,
+                net2pin_start=flat_net2pin_start,
+                max_net_degree=_area_adjust_ignore_net_degree(self.params),
+            ),
             config_dict=config,
         )
         overflow = torch.as_tensor(

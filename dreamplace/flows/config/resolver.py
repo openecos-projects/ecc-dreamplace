@@ -640,7 +640,10 @@ def apply_fast_egr_defaults(params):
         and enabled("global_place_flag", True)
         and not any(enabled(k) for k in ("macro_only", "macro_place_flag"))
     )
-    ecc = getattr(params, "place_io_engine", "") == "ecc"
+    engine = getattr(params, "place_io_engine", "")
+    ecc = engine in ("ecc", "eccdb")
+    # The ECCDB binding does not export the legacy FastEgrSession.
+    fast_egr = engine == "ecc"
     if gp and ecc:
         _set_default_if_missing(params, "l_shape_update_interval", 30)
     other_inflation = not enabled("adjust_gpugr_area_flag") and any(
@@ -652,8 +655,8 @@ def apply_fast_egr_defaults(params):
         )
     )
     defaults = {
-        "fast_egr_l_shape_flag": ecc and not enabled("l_shape_use_ggr_topology"),
-        "fast_egr_area_adjust_flag": ecc and not other_inflation,
+        "fast_egr_l_shape_flag": fast_egr and not enabled("l_shape_use_ggr_topology"),
+        "fast_egr_area_adjust_flag": fast_egr and not other_inflation,
     }
     adaptive = gp and ecc and enabled("routability_opt_flag")
     for name in GP_DEFAULT_KEYS:
@@ -876,7 +879,7 @@ def apply_flow_defaults(params):
         if (
             _param_enabled(params, "repair_buffering_enable")
             or _param_enabled(params, "openroad_handoff_enable")
-            or str(getattr(params, "place_io_engine", "ecc") or "ecc") != "ecc"
+            or str(getattr(params, "place_io_engine", "ecc") or "ecc") not in ("ecc", "eccdb")
             or not getattr(params, "global_place_flag", True)
             or _placement_flag(params, "macro_place_flag")
         ):

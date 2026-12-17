@@ -91,19 +91,18 @@ def _coordinate_transform(params):
 
 
 def _load_ecc_py():
-    for mod_name in ("ecc_py", "ecc_tools_bin.ecc_py"):
-        mod = sys.modules.get(mod_name)
-        if mod is not None and hasattr(mod, "FastEgrSession"):
-            return mod
-    try:
-        import ecc_tools_bin.ecc_py as ecc_mod
-
-        if hasattr(ecc_mod, "FastEgrSession"):
-            return ecc_mod
-    except ImportError:
-        pass
-    import ecc_py as ecc_mod
-
+    # Importing the same native extension under two names double-registers
+    # its process-global state and can abort the interpreter on shutdown.
+    ecc_mod = sys.modules.get("ecc_tools_bin.ecc_py") or sys.modules.get("ecc_py")
+    if ecc_mod is None:
+        try:
+            import ecc_tools_bin.ecc_py as ecc_mod
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"ecc_tools_bin", "ecc_tools_bin.ecc_py"}:
+                raise
+            import ecc_py as ecc_mod
+    if not hasattr(ecc_mod, "FastEgrSession"):
+        raise ImportError("The active ECC binding does not provide FastEgrSession")
     return ecc_mod
 
 

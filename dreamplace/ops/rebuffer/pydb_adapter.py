@@ -166,6 +166,9 @@ def _as_libcell_info(value):
         value = value.cpu()
     if hasattr(value, "numpy"):
         value = value.numpy()
+    # ECCDB supplies reusable lazy rows, which NumPy treats as a scalar.
+    if not hasattr(value, "__getitem__") and hasattr(value, "__iter__"):
+        value = list(value)
     rows = np.asarray(value, dtype=object)
     if rows.size == 0:
         return np.empty((0, 3), dtype=np.float64)

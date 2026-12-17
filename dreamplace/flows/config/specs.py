@@ -522,7 +522,7 @@ def configure_gr_sizing(params):
     params.spef_input = str(getattr(params, "spef_input", "") or "").strip()
     if mode == "placement":
         return
-    if getattr(params, "place_io_engine", "ieda") != "ecc" or params.gpu:
+    if getattr(params, "place_io_engine", "ieda") not in ("ecc", "eccdb") or params.gpu:
         raise ValueError(f"{mode.upper()} timing requires the native ECC backend and gpu=0")
     if mode == "gr":
         backend = normalize_gpugr_backend(getattr(params, "gpugr_backend", "auto"))

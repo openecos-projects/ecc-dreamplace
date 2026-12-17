@@ -5051,6 +5051,8 @@ class MacroPlaceDB(object):
                 )
         self.apply_clock_net_weight_policy(params, restore_default_if_enabled=True)
 
+        self._static_rawdb_initialized = True
+
     def _supports_diff_optimizer_metadata(self):
         caps = dict(getattr(self, "backend_caps", {}) or {})
         return bool(caps.get("has_diff_sizing_metadata", caps.get("has_diff_optimizer_metadata", True)))

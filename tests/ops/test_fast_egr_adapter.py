@@ -24,9 +24,10 @@ from dreamplace.ops.routability.route_map_utils import (
 from dreamplace.placer_cli import _load_params_json
 
 
-def test_gp_defaults_and_opt_out(tmp_path):
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_gp_defaults_and_opt_out(tmp_path, engine):
     config = dict(
-        place_io_engine="ecc",
+        place_io_engine=engine,
         flow_kind="placement",
         timing_opt_enabled=1,
         global_place_flag=1,
@@ -39,8 +40,10 @@ def test_gp_defaults_and_opt_out(tmp_path):
     cli = _load_params_json(path)
     apply_flow_defaults(cli)
     for p in (cli, SimpleNamespace(**resolve_flow_config(config))):
-        assert p.fast_egr_l_shape_flag and not p.l_shape_use_ggr_topology
-        assert RoutabilityController.resolve_route_map_source(p) == "fast_egr"
+        assert bool(p.fast_egr_l_shape_flag) == (engine == "ecc")
+        assert bool(p.fast_egr_area_adjust_flag) == (engine == "ecc")
+        expected = "fast_egr" if engine == "ecc" else "gpugr"
+        assert RoutabilityController.resolve_route_map_source(p) == expected
         assert (
             p.cell_padding_max_utilization,
             p.cell_padding_single_side_max_utilization,
@@ -240,6 +243,14 @@ def test_occupancy_clamps_fixed_usage_only():
     )
     assert torch.all(rho["initial_density_tracks"] == capacity)
     assert torch.all(rho["occupancy_tracks"] == 1.25)
+
+
+def test_missing_session_never_reimports_the_extension(monkeypatch):
+    monkeypatch.setitem(adapter.sys.modules, "ecc_tools_bin.ecc_py", SimpleNamespace())
+    monkeypatch.delitem(adapter.sys.modules, "ecc_py", raising=False)
+    with pytest.raises(ImportError, match="FastEgrSession"):
+        adapter._load_ecc_py()
+    assert "ecc_py" not in adapter.sys.modules
 
 
 def test_live_fast_egr(placement):

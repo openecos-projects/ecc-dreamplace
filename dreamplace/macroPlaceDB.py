@@ -4696,15 +4696,26 @@ class MacroPlaceDB(object):
                     resolve_m2_density_weight(params) > 0
                     or self.m2_pg_rail_legalization_blockage_flag
                 )
-            include_m2_pg_rail_density = False
-        self.m2_pg_rail_density_boxes = self._import_m2_pg_rail_density_boxes(
-            pydb,
-            include_m2_pg_rail_density=include_m2_pg_rail_density,
-        )
-        self.m2_pg_rail_boxes = self._import_m2_pg_rail_boxes(
-            pydb,
-            include_m2_pg_rail_geometry=self.m2_pa_refine_flag,
-        )
+                and not include_m2_pg_rail_blockage
+            )
+            if getattr(params, "place_io_engine", "ieda") == "openroad" and not hasattr(
+                pydb, "m2_pg_rail_density_boxes"
+            ):
+                if include_m2_pg_rail_blockage or self.m2_pg_rail_legalization_blockage_flag or self.m2_pa_refine_flag:
+                    raise RuntimeError("OpenROAD PyDB does not support native M2 PG rail geometry export")
+                if include_m2_pg_rail_density:
+                    logging.warning(
+                        "OpenROAD PyDB has no M2 PG rail geometry export; soft rail density is unavailable"
+                    )
+                include_m2_pg_rail_density = False
+            self.m2_pg_rail_density_boxes = self._import_m2_pg_rail_density_boxes(
+                pydb,
+                include_m2_pg_rail_density=include_m2_pg_rail_density,
+            )
+            self.m2_pg_rail_boxes = self._import_m2_pg_rail_boxes(
+                pydb,
+                include_m2_pg_rail_geometry=self.m2_pa_refine_flag,
+            )
         node_map = pydb.node_name2id_map
         if columnar and all(type(name) is str for name in node_map):
             self.node_name2id_map = dict(node_map)
@@ -4773,16 +4784,17 @@ class MacroPlaceDB(object):
             pydb.flat_node2pin_start_map, dtype=np.int32)
         self.pin2node_map = array(pydb.pin2node_map, dtype=np.int32)
         self.pin2net_map = np.array(pydb.pin2net_map, dtype=np.int32, copy=True)
-        self.rows = np.array(pydb.rows, dtype=self.dtype, copy=True)
-        self.regions = [
-            np.array(region, dtype=self.dtype, copy=True) for region in pydb.regions
-        ]
-        self.flat_region_boxes = np.array(
-            pydb.flat_region_boxes, dtype=self.dtype, copy=True)
-        self.flat_region_boxes_start = array(
-            pydb.flat_region_boxes_start, dtype=np.int32)
-        self.node2fence_region_map = array(
-            pydb.node2fence_region_map, dtype=np.int32)
+        if not incremental_topology:
+            self.rows = np.array(pydb.rows, dtype=self.dtype, copy=True)
+            self.regions = [
+                np.array(region, dtype=self.dtype, copy=True) for region in pydb.regions
+            ]
+            self.flat_region_boxes = np.array(
+                pydb.flat_region_boxes, dtype=self.dtype, copy=True)
+            self.flat_region_boxes_start = array(
+                pydb.flat_region_boxes_start, dtype=np.int32)
+            self.node2fence_region_map = array(
+                pydb.node2fence_region_map, dtype=np.int32)
         self.xl = float(pydb.xl)
         self.yl = float(pydb.yl)
         self.xh = float(pydb.xh)
@@ -4799,44 +4811,45 @@ class MacroPlaceDB(object):
         self.routing_grid_yl = float(pydb.routing_grid_yl)
         self.routing_grid_xh = float(pydb.routing_grid_xh)
         self.routing_grid_yh = float(pydb.routing_grid_yh)
-        if pydb.num_routing_grids_x:
-            self.num_routing_grids_x = pydb.num_routing_grids_x
-            self.num_routing_grids_y = pydb.num_routing_grids_y
-            self.num_routing_layers = len(pydb.unit_horizontal_capacities)
-            self.unit_horizontal_capacity = array(
-                pydb.unit_horizontal_capacities, dtype=self.dtype).sum()
-            self.unit_vertical_capacity = array(
-                pydb.unit_vertical_capacities, dtype=self.dtype).sum()
-            self.unit_horizontal_capacities = array(
-                pydb.unit_horizontal_capacities, dtype=self.dtype)
-            self.unit_vertical_capacities = array(
-                pydb.unit_vertical_capacities, dtype=self.dtype)
-            if hasattr(pydb, "min_wire_widths") and len(pydb.min_wire_widths):
-                self.min_wire_widths = np.array(
-                    pydb.min_wire_widths, dtype=self.dtype, copy=True)
-            if hasattr(pydb, "min_wire_spacings") and len(pydb.min_wire_spacings):
-                self.min_wire_spacings = np.array(
-                    pydb.min_wire_spacings, dtype=self.dtype, copy=True)
-            self.initial_horizontal_demand_map = array(pydb.initial_horizontal_demand_map, dtype=self.dtype).reshape(
-                (-1, self.num_routing_grids_x, self.num_routing_grids_y)).sum(axis=0)
-            self.initial_vertical_demand_map = array(pydb.initial_vertical_demand_map, dtype=self.dtype).reshape(
-                (-1, self.num_routing_grids_x, self.num_routing_grids_y)).sum(axis=0)
-        else:
-            self.num_routing_grids_x = params.route_num_bins_x
-            self.num_routing_grids_y = params.route_num_bins_y
-            self.num_routing_layers = 1
-            self.unit_horizontal_capacity = params.unit_horizontal_capacity
-            self.unit_vertical_capacity = params.unit_vertical_capacity
-            self.unit_horizontal_capacities = array(
-                [self.unit_horizontal_capacity], dtype=self.dtype)
-            self.unit_vertical_capacities = array(
-                [self.unit_vertical_capacity], dtype=self.dtype)
-            self.initial_horizontal_demand_map = np.zeros(
-                (self.num_routing_grids_x, self.num_routing_grids_y),
-                dtype=self.dtype)
-            self.initial_vertical_demand_map = np.zeros(
-                (self.num_routing_grids_x, self.num_routing_grids_y),
-                dtype=self.dtype)
+        if not incremental_topology:
+            if pydb.num_routing_grids_x:
+                self.num_routing_grids_x = pydb.num_routing_grids_x
+                self.num_routing_grids_y = pydb.num_routing_grids_y
+                self.num_routing_layers = len(pydb.unit_horizontal_capacities)
+                self.unit_horizontal_capacity = array(
+                    pydb.unit_horizontal_capacities, dtype=self.dtype).sum()
+                self.unit_vertical_capacity = array(
+                    pydb.unit_vertical_capacities, dtype=self.dtype).sum()
+                self.unit_horizontal_capacities = array(
+                    pydb.unit_horizontal_capacities, dtype=self.dtype)
+                self.unit_vertical_capacities = array(
+                    pydb.unit_vertical_capacities, dtype=self.dtype)
+                if hasattr(pydb, "min_wire_widths") and len(pydb.min_wire_widths):
+                    self.min_wire_widths = np.array(
+                        pydb.min_wire_widths, dtype=self.dtype, copy=True)
+                if hasattr(pydb, "min_wire_spacings") and len(pydb.min_wire_spacings):
+                    self.min_wire_spacings = np.array(
+                        pydb.min_wire_spacings, dtype=self.dtype, copy=True)
+                self.initial_horizontal_demand_map = array(pydb.initial_horizontal_demand_map, dtype=self.dtype).reshape(
+                    (-1, self.num_routing_grids_x, self.num_routing_grids_y)).sum(axis=0)
+                self.initial_vertical_demand_map = array(pydb.initial_vertical_demand_map, dtype=self.dtype).reshape(
+                    (-1, self.num_routing_grids_x, self.num_routing_grids_y)).sum(axis=0)
+            else:
+                self.num_routing_grids_x = params.route_num_bins_x
+                self.num_routing_grids_y = params.route_num_bins_y
+                self.num_routing_layers = 1
+                self.unit_horizontal_capacity = params.unit_horizontal_capacity
+                self.unit_vertical_capacity = params.unit_vertical_capacity
+                self.unit_horizontal_capacities = array(
+                    [self.unit_horizontal_capacity], dtype=self.dtype)
+                self.unit_vertical_capacities = array(
+                    [self.unit_vertical_capacity], dtype=self.dtype)
+                self.initial_horizontal_demand_map = np.zeros(
+                    (self.num_routing_grids_x, self.num_routing_grids_y),
+                    dtype=self.dtype)
+                self.initial_vertical_demand_map = np.zeros(
+                    (self.num_routing_grids_x, self.num_routing_grids_y),
+                    dtype=self.dtype)
 
         if columnar:
             self.node2pin_map, self.net2pin_map = pydb.writable_pin_maps()

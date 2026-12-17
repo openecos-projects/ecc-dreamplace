@@ -87,7 +87,7 @@ class MidplaceConfig:
             raise ValueError("midplace combined mode requires explicit timing_enable")
         if resolve_flag(params, "repair_buffering_enable"):
             raise ValueError("midplace and terminal repair triggers are mutually exclusive")
-        if not params.with_sta or str(params.place_io_engine) != "ecc":
+        if not params.with_sta or str(params.place_io_engine) not in ("ecc", "eccdb"):
             raise ValueError("midplace requires Python timing with the ECC placeio backend")
         if not params.global_place_flag or params.macro_place_flag:
             raise ValueError("midplace requires cell global placement")
@@ -1062,8 +1062,8 @@ class MidplaceRepairSession:
         self.record["failure_native_state"] = {
             "pydb_identity": id(raw.pydb),
             "refresh_generation": int(raw.refresh_generation),
-            "native_mutation_epoch": int(raw.pydb.native_mutation_epoch),
-            "native_state_dirty": bool(raw.pydb.native_state_dirty),
+            "native_mutation_epoch": getattr(raw.pydb, "native_mutation_epoch", None),
+            "native_state_dirty": getattr(raw.pydb, "native_state_dirty", None),
         }
         sizing = self.profile.commits.get("sizing", {})
         buffer = self.profile.commits.get("buffer", {})

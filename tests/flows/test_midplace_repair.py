@@ -91,13 +91,13 @@ def placer_for(db):
     )
 
 
-@pytest.fixture
-def setup(tmp_path, monkeypatch):
+@pytest.fixture(params=("ecc", "eccdb"))
+def setup(tmp_path, monkeypatch, request):
     params = _load_params_json(None)
     params.fromJson(
         {
             "with_sta": 1,
-            "place_io_engine": "ecc",
+            "place_io_engine": request.param,
             "result_dir": str(tmp_path),
             "base_design_name": "synthetic",
             "repair_buffering_midplace_enable": True,
@@ -767,6 +767,10 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
             flat_lib_pin_slew_limit=[100.0] * 4,
             r_unit=0.001,
             c_unit=0.001,
+        )
+        pydb.writable_pin_maps = lambda: (
+            [row.copy() for row in pydb.node2pin_map],
+            [row.copy() for row in pydb.net2pin_map],
         )
         for prefix in ("r_delay", "f_delay", "r_trans", "f_trans", "r_check", "f_check"):
             setattr(pydb, f"{prefix}_flat_luts_values", [[1.0, 2.0, 3.0, 4.0]] * 2)

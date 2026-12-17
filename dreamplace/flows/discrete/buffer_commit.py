@@ -144,7 +144,7 @@ def supports_direct_buffer_commit(params, placedb) -> bool:
         return False
     if not parse_enabled_flag(params, "timing_buffering_direct_commit", default=True):
         return False
-    if str(getattr(params, "place_io_engine", "") or "") != "ecc":
+    if str(getattr(params, "place_io_engine", "") or "") not in ("ecc", "eccdb"):
         return False
     rawdb = getattr(placedb, "rawdb", None)
     if rawdb is None or getattr(rawdb, "timing_enabled", False) is not True:

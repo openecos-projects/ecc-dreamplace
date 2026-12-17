@@ -242,7 +242,7 @@ def sync_owner_native_sizing(owner):
     from dreamplace.ops.placeio_ecc.timing_carrier import apply_inplace_carrier_sizing
     from dreamplace.ops.routability.gpugr_context import invalidate_route_state
 
-    if str(owner.params.place_io_engine) != "ecc":
+    if str(owner.params.place_io_engine) not in ("ecc", "eccdb"):
         raise ValueError("inflation S5B1 requires the ECC native backend")
     targets = owner.data.inst_cell_id.detach().cpu()
     changed_ids = torch.nonzero(targets != owner.native_cell_ids).flatten().tolist()

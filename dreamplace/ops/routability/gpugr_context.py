@@ -1,10 +1,17 @@
 """Small GPUGR context helpers shared by routability flow adapters."""
 
 import logging
+import os
 
 import numpy as np
 
 from dreamplace.ops.routability.route_map_utils import normalize_placedb_name
+
+
+def keep_gpugr_temp_def() -> bool:
+    """Opt in to keeping temporary DEFs after successful routing for debugging."""
+    value = os.environ.get("ECC_DREAMPLACE_KEEP_TEMP_DEF", "")
+    return value.strip().lower() in {"1", "true", "yes"}
 
 
 def compute_route_grid_like_xplace(params, placedb):
@@ -312,6 +319,7 @@ def build_topology_pack_geometry(placedb, route_xsize, route_ysize):
 
 
 __all__ = [
+    "keep_gpugr_temp_def",
     "compute_route_grid_like_xplace",
     "sync_route_grid_to_autodmp",
     "extract_movable_lpos",

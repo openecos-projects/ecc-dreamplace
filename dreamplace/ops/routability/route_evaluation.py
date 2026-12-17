@@ -8,6 +8,7 @@ import numpy as np
 from dreamplace.ops.routability.gpugr_context import (
     compute_route_grid_like_xplace,
     get_cached_gpugr_operator,
+    keep_gpugr_temp_def,
     sync_route_grid_to_autodmp,
     write_back_movable_lpos,
 )
@@ -276,7 +277,7 @@ def run_gpugr_before_first_area_adjust_and_exit(
         skip_m1_route=True,
         verbose_parser_log=bool(getattr(params, "gpugr_first_inflation_verbose_parser_log", 0)),
         cpp_log_level=int(getattr(params, "gpugr_first_inflation_cpp_log_level", 2)),
-        keep_temp_def=True,
+        keep_temp_def=keep_gpugr_temp_def(),
         save_artifacts=True,
         backend=getattr(params, "gpugr_backend", "auto"),
     )

@@ -16,6 +16,7 @@ from dreamplace.ops.routability.gpugr_context import (
     build_topology_pack_geometry,
     build_topology_pin_name_to_id,
     get_cached_gpugr_operator,
+    keep_gpugr_temp_def,
     sync_route_grid_to_autodmp,
     write_back_movable_lpos,
 )
@@ -139,7 +140,7 @@ def prepare_l_shape_inputs_from_gpugr(params, placedb, pos, model=None):
             route_ysize=route_ysize,
             rrr_iters=int(getattr(params, "gpugr_l_direction_rrr_iters", 0)),
             skip_m1_route=True,
-            keep_temp_def=True,
+            keep_temp_def=keep_gpugr_temp_def(),
             save_artifacts=bool(getattr(params, "gpugr_l_direction_save_artifacts", 0)),
             include_route_entries=need_route_entries,
             include_topology_pack=need_same_net_topology_pack,

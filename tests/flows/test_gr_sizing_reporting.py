@@ -1,5 +1,6 @@
 """GR coverage reports use the prepared snapshot after native exclusions."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -14,6 +15,7 @@ from dreamplace.flows.post_gp import rc_sizing as gr_sizing
 def test_prepare_reports_snapshot_eligibility(
     tmp_path, monkeypatch, net_ids, filtered, auto_adjust, expected_grid, backend, rrr_iters
 ):
+    monkeypatch.delenv("ECC_DREAMPLACE_KEEP_TEMP_DEF", raising=False)
     definition = tmp_path / "input.def"
     definition.write_text("fixture")
     params = SimpleNamespace(
@@ -94,12 +96,13 @@ def test_prepare_reports_snapshot_eligibility(
             "route_ysize": expected_grid[1],
             "rrr_iters": rrr_iters,
             "backend": backend,
-            "keep_temp_def": True,
+            "keep_temp_def": False,
             "include_timing_route_pack": True,
             "profile_enabled": True,
         }
     ]
     report = placedb.gr_sizing.report
+    assert json.loads((tmp_path / "gr_parasitics" / "snapshot.json").read_text()) == report
     assert {key: report[key] for key in ("eligible_nets", "filtered_nets", "covered_pins")} == {
         "eligible_nets": len(net_ids),
         "filtered_nets": filtered,

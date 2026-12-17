@@ -1,3 +1,4 @@
+import os
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -88,7 +89,9 @@ class LShapeInputsTest(unittest.TestCase):
         params.scale_factor = 1.0
         params.shift_factor = (0.0, 0.0)
 
-        with mock.patch.object(l_shape_inputs, "get_cached_gpugr_operator", return_value=backend):
+        with mock.patch.dict(os.environ, ECC_DREAMPLACE_KEEP_TEMP_DEF=""), mock.patch.object(
+            l_shape_inputs, "get_cached_gpugr_operator", return_value=backend
+        ):
             result = l_shape_inputs.prepare_l_shape_inputs_from_gpugr(
                 params, placedb, pos
             )
@@ -97,7 +100,7 @@ class LShapeInputsTest(unittest.TestCase):
         self.assertEqual((backend.kwargs["route_xsize"], backend.kwargs["route_ysize"]), (2, 2))
         self.assertEqual(backend.kwargs["topology_net_name_to_id"], {"N1": 0})
         self.assertEqual(backend.kwargs["topology_pin_name_to_id"], {"U1:A": 0})
-        self.assertTrue(backend.kwargs["keep_temp_def"])
+        self.assertIs(backend.kwargs["keep_temp_def"], False)
         torch.testing.assert_close(result["supply_map"], capacity.sum(dim=0))
         torch.testing.assert_close(result["supply_map_h"], capacity[0])
         torch.testing.assert_close(result["supply_map_v"], capacity[1])
@@ -107,9 +110,12 @@ class LShapeInputsTest(unittest.TestCase):
         backend.cache_hit = True
         params.gpugr_parser_cache_enable = True
         placedb.node_names = [b"U1"]
-        with mock.patch.object(l_shape_inputs, "get_cached_gpugr_operator", return_value=backend):
+        with mock.patch.dict(os.environ, ECC_DREAMPLACE_KEEP_TEMP_DEF="1"), mock.patch.object(
+            l_shape_inputs, "get_cached_gpugr_operator", return_value=backend
+        ):
             l_shape_inputs.prepare_l_shape_inputs_from_gpugr(params, placedb, pos)
 
+        self.assertIs(backend.kwargs["keep_temp_def"], True)
         self.assertEqual(trace, ["cache_check", "route", "writeback"])
         self.assertEqual(backend.kwargs["parser_cache_node_names"], ("U1",))
 

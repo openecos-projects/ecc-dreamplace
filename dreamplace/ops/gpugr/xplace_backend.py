@@ -813,7 +813,9 @@ class XplaceGPUGR(XplaceParserCacheMixin, XplaceNativeOutputMixin):
 
         If `input_def` is empty, the operator exports the current ECC DB to a
         temporary DEF first. On a parser-cache hit the DEF is neither
-        re-exported nor re-parsed.
+        re-exported nor re-parsed. The returned metrics["def_path"] records
+        provenance only. Temporary DEFs are removed on success unless
+        keep_temp_def is set. Failures retain the workspace for diagnosis.
         """
         requested_backend = normalize_gpugr_backend(backend)
         del topology_ignored_net_names

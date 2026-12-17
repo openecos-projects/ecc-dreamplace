@@ -19,7 +19,10 @@ from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR
 from dreamplace.ops.gr_parasitics.gr_parasitics import GRParasiticsOp
 from dreamplace.ops.gr_parasitics.rc_parameters import RCParameters
 from dreamplace.ops.gr_parasitics.route_snapshot import PinMapping, RouteIdentity
-from dreamplace.ops.routability.gpugr_context import compute_route_grid_like_xplace
+from dreamplace.ops.routability.gpugr_context import (
+    compute_route_grid_like_xplace,
+    keep_gpugr_temp_def,
+)
 
 
 __all__ = [
@@ -181,7 +184,7 @@ def prepare_gr_sizing(params, placedb):
         route_ysize=route_ysize,
         rrr_iters=int(getattr(params, "gr_sizing_rrr_iters", 0)),
         backend=params.gpugr_backend,
-        keep_temp_def=True,
+        keep_temp_def=keep_gpugr_temp_def(),
         include_timing_route_pack=True,
         profile_enabled=True,
     )

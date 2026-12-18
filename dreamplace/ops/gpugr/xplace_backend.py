@@ -38,6 +38,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from .eccdb_def_names import route_names
 from .result_maps import aggregate_layer_maps, summarize_congestion_tensor, validate_map_planes
 from .xplace_native_output import XplaceNativeOutputMixin
 from .xplace_parser_cache import XplaceParserCacheMixin
@@ -468,6 +469,27 @@ class XplaceGPUGR(XplaceParserCacheMixin, XplaceNativeOutputMixin):
             "def": def_path,
             "lefs": lefs,
         }
+
+    def _routing_clock_names(self, gpdb):
+        from dreamplace.ops.buffer_insertion.net_eligibility import clock_net_ids
+
+        indices = sorted(clock_net_ids(self.placedb))
+        if not indices:
+            return []
+        names = self.placedb.net_names
+        clocks = [self._normalize_name(names[i]) for i in indices]
+        if getattr(self.params, "place_io_engine", None) != "eccdb" or not any(
+            "[" in name or "]" in name for name in clocks
+        ):
+            return clocks
+        # Resolve against all nets, including non-clock nets, to detect
+        # collisions before clock exclusion changes the routed topology.
+        physical = {self._normalize_name(name): i for i, name in enumerate(names)}
+        if len(physical) != len(names):
+            raise ValueError("ECCDB routing requires unique net names")
+        resolved = route_names(physical, gpdb.net_names(), clock_ids=set(indices))
+        by_id = {i: name for name, i in resolved.items()}
+        return [by_id[i] for i in indices]
 
     def _normalize_name(self, name):
         if isinstance(name, bytes):
@@ -1048,8 +1070,6 @@ class XplaceGPUGR(XplaceParserCacheMixin, XplaceNativeOutputMixin):
                         f"{profile_prefix}.load_gr_params",
                         **native_profile_kwargs,
                     ):
-                        from dreamplace.ops.buffer_insertion.net_eligibility import clock_net_ids
-
                         gpugr.load_gr_params(
                             {
                                 "device_id": gpu,
@@ -1061,10 +1081,7 @@ class XplaceGPUGR(XplaceParserCacheMixin, XplaceNativeOutputMixin):
                                 "backend": resolved_backend,
                                 "bottom_routing_layer": bottom_routing_layer,
                                 "top_routing_layer": top_routing_layer,
-                                "clock_net_names": [
-                                    self._normalize_name(self.placedb.net_names[index])
-                                    for index in sorted(clock_net_ids(self.placedb))
-                                ],
+                                "clock_net_names": self._routing_clock_names(gpdb),
                             }
                         )
                     with self._profile_phase(

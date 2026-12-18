@@ -535,7 +535,12 @@ def reenter_after_repair_buffering(placer, params, placedb):
     os.makedirs(terminal_params.result_dir, exist_ok=True)
 
     new_placer = NonLinearPlace.NonLinearPlace(terminal_params, placedb, None)
+    new_placer.eval_telemetry = getattr(placer, "eval_telemetry", None)
     result = new_placer(terminal_params, placedb)
+    debug_summary = getattr(new_placer, "last_placement_debug_summary", None)
+    if debug_summary and debug_summary.get("status") == "pruned":
+        placer.last_placement_debug_summary = debug_summary
+        return result
     # Make the Python timing carrier match coordinates written by legalizer.
     raw_db = getattr(placedb, "rawdb", None)
     if raw_db is not None and bool(getattr(raw_db, "timing_enabled", False)):
@@ -593,6 +598,7 @@ class HandoffTransactionContext:
     failure_payload: Callable
     restart_after_sync: Callable
     restart_policy: Callable
+    resume_placement: Callable
 
 
 def execute_openroad_handoff_transaction(
@@ -703,7 +709,7 @@ def execute_openroad_handoff_transaction(
             mutation_result.get("post_snapshot_fingerprint"),
         )
         try:
-            return rebuild_result(params, placedb)
+            return context.resume_placement(rebuild_result, params, placedb)
         except Exception as exc:
             if session.status == "active":
                 session.fail_handoff_start(

@@ -9,6 +9,7 @@ import os
 import time
 from enum import Enum
 import dreamplace.NonLinearPlace as NonLinearPlace
+from dreamplace.eval_telemetry import EvaluatorPruned
 
 
 def finalize_inflation_s5b1(engine):
@@ -179,8 +180,15 @@ def finalize_discrete_window(
         terminal_params.result_dir = stem + "_terminal"
         os.makedirs(terminal_params.result_dir, exist_ok=True)
         new_placer = NonLinearPlace.NonLinearPlace(terminal_params, placedb, None)
+        new_placer.eval_telemetry = getattr(engine.placer, "eval_telemetry", None) or getattr(
+            engine, "_eval_telemetry", None
+        )
         engine.placer = new_placer
         engine.rsmt, engine.hpwl, engine.metrics = new_placer(terminal_params, placedb)
+        debug_summary = getattr(new_placer, "last_placement_debug_summary", None)
+        if debug_summary and debug_summary.get("status") == "pruned":
+            summary.update(status="pruned", stop_reason="evaluator_pruned", final_debug=debug_summary)
+            raise EvaluatorPruned(debug_summary)
         if not new_placer.op_collections.legality_check_op(new_placer.pos[0]):
             raise RuntimeError("S5B1 terminal placement is not legal")
         _, _, timing_metrics = new_placer.run_sta_only(terminal_params, placedb)
@@ -209,6 +217,8 @@ def finalize_discrete_window(
         engine.last_run_result = {"status": "ok", "rsmt": engine.rsmt,
                                   "hpwl": engine.hpwl, artifact_stem + "_terminal": summary}
         return engine.last_run_result
+    except EvaluatorPruned:
+        raise
     except Exception as exc:
         summary.update(status="failed", error=str(exc))
         raise
@@ -278,8 +288,13 @@ def refresh_committed_topology(engine, control_result):
         raise RuntimeError(
             f"committed topology refresh failed: {refresh_summary.get('reason') or refresh_summary}"
         )
+    prev_telemetry = getattr(engine.placer, "eval_telemetry", None) or getattr(
+        engine, "_eval_telemetry", None
+    )
     engine.placer = None
     new_placer = NonLinearPlace.NonLinearPlace(engine.params, engine.placedb, None)
+    if prev_telemetry is not None:
+        new_placer.eval_telemetry = prev_telemetry
     engine.placer = new_placer
     post_rebuild_result = {
         "status": "ok",

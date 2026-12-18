@@ -50,6 +50,7 @@ top_root_dir = os.path.dirname(os.path.dirname(
 if top_root_dir not in sys.path:
     sys.path.append(top_root_dir)
 import dreamplace.configure as configure
+from dreamplace.eval_telemetry import EvaluatorPruned
 from dreamplace.Params import Params
 from dreamplace.macroPlaceDB import MacroPlaceDB as PlaceDB
 import dreamplace.NonLinearPlace as NonLinearPlace
@@ -135,6 +136,9 @@ def seed_all(seed, deterministic=False):
             torch.use_deterministic_algorithms(deterministic, warn_only=True)
         except TypeError:
             torch.use_deterministic_algorithms(deterministic)
+
+
+_PlacementPruned = EvaluatorPruned
 
 
 class PlacementEngine:
@@ -475,6 +479,7 @@ class PlacementEngine:
             raise RuntimeError(
                 "timing_opt_flag is no longer supported because OpenTimer integration has been removed"
             )
+        telemetry = getattr(self, "_eval_telemetry", None)
         if not reuse_existing or self.placer is None:
             timer = None
             midplace = getattr(self, "midplace_repair", None)
@@ -488,10 +493,21 @@ class PlacementEngine:
                 "non-linear placement initialization takes %.2f seconds"
                 % (time.time() - tt)
             )
-        self.rsmt, self.hpwl, self.metrics = self.placer(
-            self.params, self.placedb)
+        if (
+            self.placer is not None
+            and telemetry is not None
+            and getattr(self.placer, "eval_telemetry", None) is None
+        ):
+            self.placer.eval_telemetry = telemetry
+        try:
+            self.rsmt, self.hpwl, self.metrics = self.placer(self.params, self.placedb)
+        finally:
+            self._eval_telemetry = getattr(self.placer, "eval_telemetry", telemetry)
         logging.info("non-linear placement takes %.2f seconds" %
                      (time.time() - tt))
+        summary = getattr(self.placer, "last_placement_debug_summary", None)
+        if summary and summary.get("status") == "pruned":
+            raise EvaluatorPruned(summary)
 
     def _post_commit_control_result(self):
         metrics = self.metrics
@@ -2965,6 +2981,13 @@ class PlacementEngine:
         # self.placedb.write(self.params, self.gp_out_file)
 
     def run(self):
+        try:
+            return self._run()
+        except EvaluatorPruned as exc:
+            self.last_run_result = exc.result()
+            return self.last_run_result
+
+    def _run(self):
         # run entire placement flow
         print('read verilog done')
         # self.placedb = PlaceDB(engine_data_ieda)
@@ -3028,6 +3051,12 @@ class PlacementEngine:
             except MidplaceBoundedStop:
                 self.last_run_result = dict(self.midplace_repair.record)
                 return self.last_run_result
+            except EvaluatorPruned:
+                if self.midplace_repair is not None:
+                    self.midplace_repair.record.update(status="pruned", stop_reason="evaluator_pruned")
+                    if hasattr(self.midplace_repair, "write"):
+                        self.midplace_repair.write()
+                raise
             except Exception as error:
                 if self.midplace_repair is not None:
                     self.midplace_repair.fail(error)

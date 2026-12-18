@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
-from dreamplace.ops.placeio_eccdb.export_options import PyDbExportOptions
+from dreamplace.ops.placeio_eccdb.export_options import PyDbExportOptions, resolve_flag
 
 from .backend_caps import DEFAULT_BACKEND_CAPS
 
@@ -307,7 +307,7 @@ class EccdbPlaceIOBackend:
         PlaceSession = importlib.import_module(type(database).__module__).PlaceSession
 
         self.database = database
-        timing = bool(getattr(params, "with_sta", False))
+        timing = resolve_flag(params, "with_sta")
         hold = bool(getattr(params, "timing_hold_enabled", False))
         inputs = dict(getattr(params, "design_inputs", {}) or {})
         export = PyDbExportOptions.from_params(params)
@@ -325,9 +325,16 @@ class EccdbPlaceIOBackend:
 
             lefs = inputs.get("lef_paths") or inputs.get("lef") or getattr(params, "lef_input", ())
             self.repair_library_source = RepairLibrarySource(lib, lefs)
+        # Rebuffering rebuilds the timing graph in exported pin order. Native
+        # detailed placement instead visits each cell in master terminal order.
+        rebuild_timing_graph = timing and (
+            resolve_flag(params, "repair_buffering_enable")
+            or resolve_flag(params, "repair_buffering_midplace_enable")
+        )
         self.session = PlaceSession(database, {
             **asdict(export),
             "with_routability": routability,
+            "node_pins_in_connectivity_order": rebuild_timing_graph,
             "grid_x": grid_x,
             "grid_y": grid_y,
             "threads": int(inputs.get("thread_number") or 1),

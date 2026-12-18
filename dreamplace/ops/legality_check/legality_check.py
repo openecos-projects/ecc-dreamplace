@@ -55,12 +55,13 @@ class LegalityCheck(object):
         self.num_terminals = num_terminals
         self.num_movable_nodes = num_movable_nodes
 
-    def __call__(self, pos):
-        return self.forward(pos)
+    def __call__(self, pos, verbose=True):
+        return self.forward(pos, verbose=verbose)
 
-    def forward(self, pos):
+    def forward(self, pos, verbose=True):
         """
         @param pos current roughly legal position
+        @param verbose emit per-violation [ERROR] lines when True; suppress on pre-legalization probes
         """
         if pos.is_cuda:
             pos_cpu = pos.cpu()
@@ -82,4 +83,5 @@ class LegalityCheck(object):
             self.fp_info.scale_factor,
             self.num_terminals,
             self.num_movable_nodes,
+            bool(verbose),
         )

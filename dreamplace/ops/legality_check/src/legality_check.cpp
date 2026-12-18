@@ -14,7 +14,8 @@ bool legality_check_forward(
     at::Tensor flat_region_boxes, at::Tensor flat_region_boxes_start,
     at::Tensor node2fence_region_map, double xl, double yl, double xh,
     double yh, double site_width, double row_height, double scale_factor,
-    const int num_fixed_nodes, const int num_movable_nodes) {
+    const int num_fixed_nodes, const int num_movable_nodes,
+    const bool verbose = true) {
   CHECK_FLAT_CPU(pos);
   CHECK_EVEN(pos);
   CHECK_CONTIGUOUS(pos);
@@ -36,7 +37,7 @@ bool legality_check_forward(
         DREAMPLACE_TENSOR_DATA_PTR(node2fence_region_map, int), xl, yl, xh, yh,
         site_width, row_height, scale_factor,
         num_movable_nodes + num_fixed_nodes,  ///< movable and fixed cells
-        num_movable_nodes, flat_region_boxes_start.numel() - 1);
+        num_movable_nodes, flat_region_boxes_start.numel() - 1, verbose);
   });
   timer_stop = CPUTimer::getGlobaltime();
   dreamplacePrint(kINFO, "Legality check takes %g ms\n",
@@ -49,5 +50,11 @@ DREAMPLACE_END_NAMESPACE
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &DREAMPLACE_NAMESPACE::legality_check_forward,
-        "Legality check forward");
+        "Legality check forward", py::arg("pos"), py::arg("node_size_x"),
+        py::arg("node_size_y"), py::arg("flat_region_boxes"),
+        py::arg("flat_region_boxes_start"), py::arg("node2fence_region_map"),
+        py::arg("xl"), py::arg("yl"), py::arg("xh"), py::arg("yh"),
+        py::arg("site_width"), py::arg("row_height"), py::arg("scale_factor"),
+        py::arg("num_fixed_nodes"), py::arg("num_movable_nodes"),
+        py::arg("verbose") = true);
 }

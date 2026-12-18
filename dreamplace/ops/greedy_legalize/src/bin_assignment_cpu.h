@@ -7,6 +7,7 @@
 #ifndef DREAMPLACE_BIN_ASSIGNMENT_H
 #define DREAMPLACE_BIN_ASSIGNMENT_H
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include "blank.h"
@@ -78,97 +79,78 @@ void distributeBlanks2BinsCPU(
     T bin_size_y, T blank_bin_size_y, T xl, T yl, T xh, T yh, T site_width,
     T row_height, int num_bins_x, int num_bins_y, int blank_num_bins_y,
     std::vector<std::vector<Blank<T> > >& bin_blanks) {
-  for (int i = 0; i < num_bins_x * num_bins_y; i += 1) {
-    int bin_id_x = i / num_bins_y;
-    int bin_id_y = i - bin_id_x * num_bins_y;
-    int blank_num_bins_per_bin = roundDiv(bin_size_y, blank_bin_size_y);
-    int blank_bin_id_yl = bin_id_y * blank_num_bins_per_bin;
-    int blank_bin_id_yh =
-        std::min(blank_bin_id_yl + blank_num_bins_per_bin, blank_num_bins_y);
-    if (blank_bin_id_yl >= blank_bin_id_yh) continue;
-
-    // Each split restarts the obstacle scan. Index candidates in input order
-    // and include neighboring rows to cover rounding at row boundaries.
-    // The original overlap test below still decides which blanks to clip.
-    std::vector<std::vector<int>> row_cells(blank_bin_id_yh - blank_bin_id_yl);
-    for (int node_id : bin_fixed_cells.at(i)) {
-      const T bottom = y[node_id] - yl;
-      const T top = y[node_id] + node_size_y[node_id] - yl;
-      const int first = std::max(
-          blank_bin_id_yl, static_cast<int>(std::floor(bottom / blank_bin_size_y)) - 1);
-      const int end = std::min(
-          blank_bin_id_yh, static_cast<int>(std::ceil(top / blank_bin_size_y)) + 1);
-      for (int row = first; row < end; ++row) {
-        row_cells[row - blank_bin_id_yl].push_back(node_id);
+  const int rows_per_bin = roundDiv(bin_size_y, blank_bin_size_y);
+  for (int i = 0; i < num_bins_x * num_bins_y; ++i) {
+    const int bin_x = i / num_bins_y;
+    const int row_begin = (i % num_bins_y) * rows_per_bin;
+    const int row_end = std::min(row_begin + rows_per_bin, blank_num_bins_y);
+    const int base = bin_x * blank_num_bins_y;
+    const T left = xl + bin_x * bin_size_x;
+    const T right = std::min(left + bin_size_x, xh);
+    const T start = xl + floorDiv(left - xl, site_width) * site_width;
+    const T stop = xl + floorDiv(right - xl, site_width) * site_width;
+    for (int row = row_begin; row < row_end; ++row) {
+      const T bottom = yl + row * blank_bin_size_y;
+      const T top = std::min(bottom + blank_bin_size_y, yh);
+      for (T by = bottom; by < top; by += row_height) {
+        bin_blanks.at(base + row).push_back({start, by, stop, by + row_height});
       }
     }
 
-    for (int blank_bin_id_y = blank_bin_id_yl; blank_bin_id_y < blank_bin_id_yh;
-         ++blank_bin_id_y) {
-      T bin_xl = xl + bin_id_x * bin_size_x;
-      T bin_xh = std::min(bin_xl + bin_size_x, xh);
-      T bin_yl = yl + blank_bin_id_y * blank_bin_size_y;
-      T bin_yh = std::min(bin_yl + blank_bin_size_y, yh);
-      int blank_bin_id = bin_id_x * blank_num_bins_y + blank_bin_id_y;
+    // Clip only rows touched by each obstacle. Keep the neighboring rows in
+    // the candidate range so a small overhang survives row-index rounding.
+    for (int id : bin_fixed_cells.at(i)) {
+      const T node_left = x[id];
+      const T node_right = node_left + node_size_x[id];
+      const T bottom = y[id];
+      const T top = bottom + node_size_y[id];
+      const int first = std::max(
+          row_begin, static_cast<int>(std::floor((bottom - yl) / blank_bin_size_y)) - 1);
+      const int end = std::min(
+          row_end, static_cast<int>(std::ceil((top - yl) / blank_bin_size_y)) + 1);
+      const T blocked_left = xl + floorDiv(node_left - xl, site_width) * site_width;
+      const T blocked_right =
+          xl + ceilDiv(node_right - xl, site_width) * site_width;
+      for (int row = first; row < end; ++row) {
+        auto& blanks = bin_blanks.at(base + row);
+        if (blanks.empty()) continue;
+        const T row_y = yl + row * blank_bin_size_y;
+        if (top <= row_y || bottom >= row_y + blank_bin_size_y) continue;
 
-      for (T by = bin_yl; by < bin_yh; by += row_height) {
-        Blank<T> blank;
-        blank.xl = floorDiv((bin_xl - xl), site_width) * site_width +
-                   xl;  // align blanks to sites
-        blank.xh = floorDiv((bin_xh - xl), site_width) * site_width +
-                   xl;  // align blanks to sites
-        blank.yl = by;
-        blank.yh = by + row_height;
-
-        bin_blanks.at(blank_bin_id).push_back(blank);
-      }
-
-      const auto& cells = row_cells[blank_bin_id_y - blank_bin_id_yl];
-      std::vector<Blank<T> >& blanks = bin_blanks.at(blank_bin_id);
-
-      for (unsigned int bi = 0; bi < blanks.size(); ++bi) {
-        Blank<T>& blank = blanks.at(bi);
-        for (unsigned int ci = 0; ci < cells.size(); ++ci) {
-          int node_id = cells.at(ci);
-          T node_xl = x[node_id];
-          T node_yl = y[node_id];
-          T node_xh = node_xl + node_size_x[node_id];
-          T node_yh = node_yl + node_size_y[node_id];
-
-          if (node_yh > blank.yl && node_yl < blank.yh && node_xh > blank.xl &&
-              node_xl < blank.xh)  // overlap
-          {
-            if (node_xl <= blank.xl && node_xh >= blank.xh)  // erase
-            {
-              bin_blanks.at(blank_bin_id)
-                  .erase(bin_blanks.at(blank_bin_id).begin() + bi);
-              --bi;
-              break;
-            } else if (node_xl <= blank.xl)  // one blank
-            {
-              blank.xl = ceilDiv((node_xh - xl), site_width) * site_width +
-                         xl;                 // align blanks to sites
-            } else if (node_xh >= blank.xh)  // one blank
-            {
-              blank.xh = floorDiv((node_xl - xl), site_width) * site_width +
-                         xl;  // align blanks to sites
-            } else            // two blanks
-            {
-              Blank<T> new_blank = blank;
-              blank.xh = floorDiv((node_xl - xl), site_width) * site_width +
-                         xl;  // align blanks to sites
-              new_blank.xl = floorDiv((node_xh - xl), site_width) * site_width +
-                             xl;  // align blanks to sites
-              bin_blanks.at(blank_bin_id)
-                  .insert(bin_blanks.at(blank_bin_id).begin() + bi + 1,
-                          new_blank);
-              --bi;
-              break;
-            }
+        // New pieces cannot overlap this obstacle. Defer ordering to the
+        // final sort, and recheck the swapped-in element after erasure.
+        for (size_t j = 0; j < blanks.size();) {
+          auto& blank = blanks[j];
+          if (top <= blank.yl || bottom >= blank.yh ||
+              node_right <= blank.xl || node_left >= blank.xh) {
+            ++j;
+            continue;
           }
+          if (node_left <= blank.xl && node_right >= blank.xh) {
+            blank = blanks.back();
+            blanks.pop_back();
+            continue;
+          }
+          if (node_left <= blank.xl) {
+            blank.xl = blocked_right;
+          } else if (node_right >= blank.xh) {
+            blank.xh = blocked_left;
+          } else {
+            Blank<T> remainder = blank;
+            blank.xh = blocked_left;
+            remainder.xl = blocked_right;
+            blanks.push_back(remainder);
+          }
+          ++j;
         }
       }
     }
+  }
+
+  for (auto& blanks : bin_blanks) {
+    std::sort(blanks.begin(), blanks.end(), [](const Blank<T>& a, const Blank<T>& b) {
+      return a.yl < b.yl || (a.yl == b.yl && a.xl < b.xl);
+    });
   }
 }
 

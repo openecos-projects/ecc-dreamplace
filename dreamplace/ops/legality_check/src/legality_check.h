@@ -54,43 +54,29 @@ bool boundaryCheck(const T* x, const T* y, const T* node_size_x,
   return legal_flag;
 }
 
+// Measure alignment in grid units, independent of the database scale.
+constexpr double kAlignmentTolerance = 0.005;
+
 template <typename T>
-bool siteAlignmentCheck(const T* x, const T* y, const T site_width,
-                        const T row_height, const T scale_factor, const T xl,
-                        const T yl, const int num_movable_nodes) {
-  // use scale factor to control the precision
-  T precision = (scale_factor == 1.0) ? 1e-6 : scale_factor * 0.1;
-  bool legal_flag = true;
-  // check row and site alignment
+bool siteAlignmentCheck(const T* x, const T* y, T site_width, T row_height,
+                        T xl, T yl, int num_movable_nodes) {
+  bool legal = true;
   for (int i = 0; i < num_movable_nodes; ++i) {
-    T node_xl = x[i];
-    T node_yl = y[i];
-
-    T row_id_f = (node_yl - yl) / row_height;
-    int row_id = floorDiv(node_yl - yl, row_height);
-    T row_yl = yl + row_height * row_id;
-    T row_yh = row_yl + row_height;
-
-    if (std::abs(row_id_f - row_id) > precision) {
+    const T row = (y[i] - yl) / row_height;
+    const T site = (x[i] - xl) / site_width;
+    const T row_gap = std::abs(row - std::round(row));
+    const T site_gap = std::abs(site - std::round(site));
+    if (row_gap > kAlignmentTolerance || site_gap > kAlignmentTolerance) {
       dreamplacePrint(
           kERROR,
-          "node %d (%g, %g) failed to align to row %d (%g, %g), gap %g\n", i,
-          node_xl, node_yl, row_id, row_yl, row_yh, std::abs(node_yl - row_yl));
-      legal_flag = false;
-    }
-
-    T site_id_f = (node_xl - xl) / site_width;
-    int site_id = floorDiv(node_xl - xl, site_width);
-    if (std::abs(site_id_f - site_id) > precision) {
-      dreamplacePrint(
-          kERROR,
-          "node %d (%g, %g) failed to align to row %d (%g, %g) and site\n", i,
-          node_xl, node_yl, row_id, row_yl, row_yh);
-      legal_flag = false;
+          "node %d (%g, %g) failed to align to row %.0f and site %.0f, "
+          "row gap %g, site gap %g, precision %g\n",
+          i, x[i], y[i], std::round(row), std::round(site), row_gap,
+          site_gap, kAlignmentTolerance);
+      legal = false;
     }
   }
-
-  return legal_flag;
+  return legal;
 }
 
 template <typename T>
@@ -155,8 +141,8 @@ bool fenceRegionCheck(const T* node_size_x, const T* node_size_y,
 
 template <typename T>
 bool overlapCheck(const T* node_size_x, const T* node_size_y, const T* x,
-                  const T* y, T row_height, T scale_factor, T xl, T yl, T xh,
-                  T yh, const int num_nodes, const int num_movable_nodes) {
+                  const T* y, T site_width, T row_height, T scale_factor, T xl,
+                  T yl, T yh, int num_nodes, int num_movable_nodes) {
   bool legal_flag = true;
   int num_rows = ceilDiv(yh - yl, row_height);
   dreamplaceAssert(num_rows > 0);
@@ -167,31 +153,16 @@ bool overlapCheck(const T* node_size_x, const T* node_size_y, const T* x,
   auto getYL = [&](int id) { return y[id]; };
   auto getXH = [&](int id) { return x[id] + node_size_x[id]; };
   auto getYH = [&](int id) { return y[id] + node_size_y[id]; };
-  // add a box to row
-  auto addBox2Row = [&](int id, T bxl, T byl, T bxh, T byh) {
-    int row_idxl = floorDiv(byl - yl, row_height);
-    int row_idxh = ceilDiv(byh - yl, row_height);
-    row_idxl = std::max(row_idxl, 0);
-    row_idxh = std::min(row_idxh, num_rows);
-
-    for (int row_id = row_idxl; row_id < row_idxh; ++row_id) {
-      T row_yl = yl + row_id * row_height;
-      T row_yh = row_yl + row_height;
-
-      if (byl < row_yh && byh > row_yl)  // overlap with row
-      {
-        row_nodes[row_id].push_back(id);
-      }
+  // A sub-site or sub-row overlap can still span a full database unit.
+  // Limit rounding at grid edges so it cannot hide that overlap.
+  const T row_tol = std::min(T(kAlignmentTolerance), scale_factor / (2 * row_height));
+  const T site_tol = std::min(T(kAlignmentTolerance), scale_factor / (2 * site_width));
+  for (int id = 0; id < num_nodes; ++id) {
+    const int first = floorDiv(getYL(id) - yl, row_height, row_tol);
+    const int end = ceilDiv(getYH(id) - yl, row_height, row_tol);
+    for (int row = std::max(first, 0); row < std::min(end, num_rows); ++row) {
+      row_nodes[row].push_back(id);
     }
-  };
-  // distribute movable cells to rows
-  for (int i = 0; i < num_nodes; ++i) {
-    T node_xl = x[i];
-    T node_yl = y[i];
-    T node_xh = node_xl + node_size_x[i];
-    T node_yh = node_yl + node_size_y[i];
-
-    addBox2Row(i, node_xl, node_yl, node_xh, node_yh);
   }
 
   // sort cells within rows
@@ -204,69 +175,30 @@ bool overlapCheck(const T* node_size_x, const T* node_size_y, const T* x,
                 T x2 = getXL(node_id2);
                 return x1 < x2 || (x1 == x2 && (node_id1 < node_id2));
               });
-    // After sorting by left edge,
-    // there is a special case for fixed cells where
-    // one fixed cell is completely within another in a row.
-    // This will cause failure to detect some overlaps.
-    // We need to remove the "small" fixed cell that is inside another.
-    if (!nodes_in_row.empty()) {
-      std::vector<int> tmp_nodes;
-      tmp_nodes.reserve(nodes_in_row.size());
-      tmp_nodes.push_back(nodes_in_row.front());
-      for (int j = 1, je = nodes_in_row.size(); j < je; ++j) {
-        int node_id1 = nodes_in_row.at(j - 1);
-        int node_id2 = nodes_in_row.at(j);
-        // two fixed cells
-        if (node_id1 >= num_movable_nodes && node_id2 >= num_movable_nodes) {
-          T xh1 = getXH(node_id1);
-          T xh2 = getXH(node_id2);
-          if (xh1 < xh2) {
-            tmp_nodes.push_back(node_id2);
-          }
-        } else {
-          tmp_nodes.push_back(node_id2);
-        }
+    // Keep the rightmost extent of consecutive fixed obstacles. A nested
+    // box must not hide its enclosing box from the next movable cell.
+    if (nodes_in_row.empty()) continue;
+    int prev = nodes_in_row.front();
+    for (size_t j = 1; j < nodes_in_row.size(); ++j) {
+      const int cur = nodes_in_row[j];
+      if (prev >= num_movable_nodes && cur >= num_movable_nodes) {
+        if (getXH(cur) > getXH(prev)) prev = cur;
+        continue;
       }
-      nodes_in_row.swap(tmp_nodes);
-    }
-  }
-
-  // check overlap
-  // use scale factor to control the precision
-  auto scaleBack2Integer = [&](T value) {
-    return (scale_factor == 1.0)? value : std::round(value / scale_factor); 
-  };
-  for (int i = 0; i < num_rows; ++i) {
-    for (unsigned int j = 0; j < row_nodes.at(i).size(); ++j) {
-      if (j > 0) {
-        int node_id = row_nodes[i][j];
-        int prev_node_id = row_nodes[i][j - 1];
-
-        if (node_id < num_movable_nodes ||
-            prev_node_id < num_movable_nodes)  // ignore two fixed nodes
-        {
-          T prev_xl = getXL(prev_node_id);
-          T prev_yl = getYL(prev_node_id);
-          T prev_xh = getXH(prev_node_id);
-          T prev_yh = getYH(prev_node_id);
-          T cur_xl = getXL(node_id);
-          T cur_yl = getYL(node_id);
-          T cur_xh = getXH(node_id);
-          T cur_yh = getYH(node_id);
-          // detect overlap
-          if (scaleBack2Integer(prev_xh) > scaleBack2Integer(cur_xl)) {
-            dreamplacePrint(
-                kERROR,
-                "row %d (%g, %g), overlap node %d (%g, %g, %g, %g) with "
-                "node %d (%g, %g, %g, %g), gap %g\n",
-                i, yl + i * row_height, yl + (i + 1) * row_height, prev_node_id,
-                prev_xl, prev_yl, prev_xh, prev_yh, node_id, cur_xl, cur_yl,
-                cur_xh, cur_yh, 
-                prev_xh - cur_xl);
-            legal_flag = false;
-          }
-        }
+      const int prev_end = ceilDiv(getXH(prev) - xl, site_width, site_tol);
+      const int cur_start = floorDiv(getXL(cur) - xl, site_width, site_tol);
+      if (prev_end > cur_start) {
+        dreamplacePrint(
+            kERROR,
+            "row %d (%g, %g), overlap node %d (%g, %g, %g, %g) with "
+            "node %d (%g, %g, %g, %g), end site %d, start site %d, gap %g\n",
+            i, yl + i * row_height, yl + (i + 1) * row_height, prev,
+            getXL(prev), getYL(prev), getXH(prev), getYH(prev), cur,
+            getXL(cur), getYL(cur), getXH(cur), getYH(cur), prev_end,
+            cur_start, getXH(prev) - getXL(cur));
+        legal_flag = false;
       }
+      prev = cur;
     }
   }
 
@@ -283,10 +215,6 @@ bool legalityCheckKernelCPU(const T* x, const T* y, const T* node_size_x,
                             const int num_movable_nodes,
                             const int num_regions) {
   bool legal_flag = true;
-  int num_rows = ceil((yh - yl) / row_height);
-  dreamplaceAssert(num_rows > 0);
-  fflush(stdout);
-  std::vector<std::vector<int> > row_nodes(num_rows);
 
   // check node within boundary
   if (!boundaryCheck(x, y, node_size_x, node_size_y, scale_factor, xl, yl, xh, yh,
@@ -295,13 +223,13 @@ bool legalityCheckKernelCPU(const T* x, const T* y, const T* node_size_x,
   }
 
   // check row and site alignment
-  if (!siteAlignmentCheck(x, y, site_width, row_height, scale_factor, xl, yl,
+  if (!siteAlignmentCheck(x, y, site_width, row_height, xl, yl,
                           num_movable_nodes)) {
     legal_flag = false;
   }
 
-  if (!overlapCheck(node_size_x, node_size_y, x, y, row_height, scale_factor,
-                    xl, yl, xh, yh, num_nodes, num_movable_nodes)) {
+  if (!overlapCheck(node_size_x, node_size_y, x, y, site_width, row_height,
+                    scale_factor, xl, yl, yh, num_nodes, num_movable_nodes)) {
     legal_flag = false;
   }
 

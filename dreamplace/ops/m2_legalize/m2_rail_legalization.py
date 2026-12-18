@@ -35,6 +35,10 @@ def _resolve_boolean_like_flag(params, name, default=0):
     )
 
 
+def abacus_enabled(params):
+    return _resolve_boolean_like_flag(params, "abacus_legalize_flag", default=1)
+
+
 def _resolve_m2_pg_rail_legalization_mode(params):
     value = getattr(params, "m2_pg_rail_legalization_mode", "soft")
     if not isinstance(value, str):
@@ -285,6 +289,8 @@ def build_legalization(
     @param data_collections a collection of all data and variables required for constructing the ops
     @param device cpu or cuda
     """
+    use_abacus = abacus_enabled(params)
+
     def build_legalizer_ops(
         node_size_x,
         node_size_y,
@@ -296,8 +302,7 @@ def build_legalization(
         check_op,
         greedy_num_bins_x=1,
     ):
-        # The number of bins controls the search granularity.
-        macro_op = macro_legalize.MacroLegalize(
+        geometry = dict(
             node_size_x=node_size_x,
             node_size_y=node_size_y,
             node_weights=node_weights,
@@ -310,50 +315,17 @@ def build_legalization(
             yh=placedb.yh,
             site_width=placedb.site_width,
             row_height=placedb.row_height,
-            num_bins_x=placedb.num_bins_x,
-            num_bins_y=placedb.num_bins_y,
             num_movable_nodes=num_movable_nodes,
             num_terminal_NIs=num_terminal_NIs,
             num_filler_nodes=num_filler_nodes,
+        )
+        macro_op = macro_legalize.MacroLegalize(
+            **geometry, num_bins_x=placedb.num_bins_x, num_bins_y=placedb.num_bins_y
         )
         greedy_op = greedy_legalize.GreedyLegalize(
-            node_size_x=node_size_x,
-            node_size_y=node_size_y,
-            node_weights=node_weights,
-            flat_region_boxes=data_collections.flat_region_boxes,
-            flat_region_boxes_start=data_collections.flat_region_boxes_start,
-            node2fence_region_map=node2fence_region_map,
-            xl=placedb.xl,
-            yl=placedb.yl,
-            xh=placedb.xh,
-            yh=placedb.yh,
-            site_width=placedb.site_width,
-            row_height=placedb.row_height,
-            num_bins_x=greedy_num_bins_x,
-            num_bins_y=64,
-            num_movable_nodes=num_movable_nodes,
-            num_terminal_NIs=num_terminal_NIs,
-            num_filler_nodes=num_filler_nodes,
+            **geometry, num_bins_x=greedy_num_bins_x, num_bins_y=64
         )
-        abacus_op = abacus_legalize.AbacusLegalize(
-            node_size_x=node_size_x,
-            node_size_y=node_size_y,
-            node_weights=node_weights,
-            flat_region_boxes=data_collections.flat_region_boxes,
-            flat_region_boxes_start=data_collections.flat_region_boxes_start,
-            node2fence_region_map=node2fence_region_map,
-            xl=placedb.xl,
-            yl=placedb.yl,
-            xh=placedb.xh,
-            yh=placedb.yh,
-            site_width=placedb.site_width,
-            row_height=placedb.row_height,
-            num_bins_x=1,
-            num_bins_y=64,
-            num_movable_nodes=num_movable_nodes,
-            num_terminal_NIs=num_terminal_NIs,
-            num_filler_nodes=num_filler_nodes,
-        )
+        abacus_op = abacus_legalize.AbacusLegalize(**geometry, num_bins_x=1, num_bins_y=64)
         return macro_op, greedy_op, abacus_op, check_op
 
     gaps = row_gap_blockages(placedb, data_collections)
@@ -431,6 +403,15 @@ def build_legalization(
             abacus_op.node_weights = base_weights
             abacus_op.use_node_weights = False
 
+    def refine_greedy(initial, greedy, abacus, check, label):
+        if not use_abacus:
+            return greedy, True
+        refined = abacus(initial, greedy)
+        if check(refined):
+            return refined, True
+        logging.warning("%s Abacus failed legality check, using legal Greedy result", label)
+        return greedy, True
+
     def run_legalizer(
         pos,
         ops,
@@ -457,14 +438,9 @@ def build_legalization(
                     "%s retry Greedy legalization recovered a legal placement",
                     label,
                 )
-                retry_pos3 = retry_abacus_op(retry_pos1, retry_pos2)
-                if bool(retry_check_op(retry_pos3)):
-                    return retry_pos3, True
-                logging.info(
-                    "%s retry Abacus legalization failed; using retry Greedy result",
-                    label,
+                return refine_greedy(
+                    retry_pos1, retry_pos2, retry_abacus_op, retry_check_op, f"{label} retry"
                 )
-                return retry_pos2, True
             logging.error(
                 "%s retry Greedy legalization also failed",
                 label,
@@ -510,16 +486,7 @@ def build_legalization(
             )
             return pos2, False
 
-        pos3 = abacus_op(pos1, pos2)
-        abacus_legal = bool(check_op(pos3))
-        if not abacus_legal:
-            logging.error(
-                "%s legality check failed in abacus legalization",
-                label,
-            )
-            logging.info("%s using legal greedy result", label)
-            return pos2, True
-        return pos3, True
+        return refine_greedy(pos1, pos2, abacus_op, check_op, label)
 
     def build_legalization_op(pos):
         logging.info("Start legalization")
@@ -659,6 +626,7 @@ def run_adaptive_padding_legalization(
             "post-legalization adaptive padding does not support fence regions"
         )
 
+    use_abacus = abacus_enabled(getattr(self, "params", None))
     data_collections = self.data_collections
     device = pos.device
     active_sites = torch.as_tensor(
@@ -722,7 +690,7 @@ def run_adaptive_padding_legalization(
             num_terminals=placedb.num_terminals,
             num_movable_nodes=placedb.num_movable_nodes,
         )
-        abacus_op = abacus_legalize.AbacusLegalize(
+        geometry = dict(
             node_size_x=padded_size_x,
             node_size_y=data_collections.node_size_y,
             node_weights=data_collections.num_pins_in_nodes,
@@ -735,70 +703,35 @@ def run_adaptive_padding_legalization(
             yh=placedb.yh,
             site_width=placedb.site_width,
             row_height=placedb.row_height,
-            num_bins_x=1,
-            num_bins_y=64,
             num_movable_nodes=placedb.num_movable_nodes,
             num_terminal_NIs=placedb.num_terminal_NIs,
             num_filler_nodes=placedb.num_filler_nodes,
         )
-
         padded_result = None
-        if prefer_direct_abacus:
-            abacus_result = abacus_op(padded_pos, padded_pos)
-            if bool(padded_check_op(abacus_result)):
-                padded_result = abacus_result
-                greedy_fallback = False
-                logging.info("Direct Abacus padded legalization is legal")
+        if use_abacus:
+            abacus_op = abacus_legalize.AbacusLegalize(**geometry, num_bins_x=1, num_bins_y=64)
+            if prefer_direct_abacus:
+                abacus_result = abacus_op(padded_pos, padded_pos)
+                if padded_check_op(abacus_result):
+                    padded_result = abacus_result
+                    greedy_fallback = False
+                    logging.info("Direct Abacus padded legalization is legal")
 
         if padded_result is None:
             macro_op = macro_legalize.MacroLegalize(
-                node_size_x=padded_size_x,
-                node_size_y=data_collections.node_size_y,
-                node_weights=data_collections.num_pins_in_nodes,
-                flat_region_boxes=data_collections.flat_region_boxes,
-                flat_region_boxes_start=data_collections.flat_region_boxes_start,
-                node2fence_region_map=data_collections.node2fence_region_map,
-                xl=placedb.xl,
-                yl=placedb.yl,
-                xh=placedb.xh,
-                yh=placedb.yh,
-                site_width=placedb.site_width,
-                row_height=placedb.row_height,
-                num_bins_x=placedb.num_bins_x,
-                num_bins_y=placedb.num_bins_y,
-                num_movable_nodes=placedb.num_movable_nodes,
-                num_terminal_NIs=placedb.num_terminal_NIs,
-                num_filler_nodes=placedb.num_filler_nodes,
+                **geometry, num_bins_x=placedb.num_bins_x, num_bins_y=placedb.num_bins_y
             )
-            greedy_op = greedy_legalize.GreedyLegalize(
-                node_size_x=padded_size_x,
-                node_size_y=data_collections.node_size_y,
-                node_weights=data_collections.num_pins_in_nodes,
-                flat_region_boxes=data_collections.flat_region_boxes,
-                flat_region_boxes_start=data_collections.flat_region_boxes_start,
-                node2fence_region_map=data_collections.node2fence_region_map,
-                xl=placedb.xl,
-                yl=placedb.yl,
-                xh=placedb.xh,
-                yh=placedb.yh,
-                site_width=placedb.site_width,
-                row_height=placedb.row_height,
-                num_bins_x=1,
-                num_bins_y=64,
-                num_movable_nodes=placedb.num_movable_nodes,
-                num_terminal_NIs=placedb.num_terminal_NIs,
-                num_filler_nodes=placedb.num_filler_nodes,
-            )
+            greedy_op = greedy_legalize.GreedyLegalize(**geometry, num_bins_x=1, num_bins_y=64)
             macro_result = macro_op(padded_pos, padded_pos)
             greedy_result = greedy_op(macro_result, macro_result)
             if bool(padded_check_op(greedy_result)):
-                abacus_result = abacus_op(macro_result, greedy_result)
-                if bool(padded_check_op(abacus_result)):
-                    padded_result = abacus_result
-                    greedy_fallback = False
-                else:
-                    padded_result = greedy_result
-                    greedy_fallback = True
+                padded_result = greedy_result
+                greedy_fallback = False
+                if use_abacus:
+                    abacus_result = abacus_op(macro_result, greedy_result)
+                    greedy_fallback = not padded_check_op(abacus_result)
+                    if not greedy_fallback:
+                        padded_result = abacus_result
 
         if padded_result is not None:
             physical_result = padded_result.detach().clone()

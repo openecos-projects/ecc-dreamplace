@@ -413,7 +413,7 @@
         "default": 0
     },
     "use_bb": {
-        "description": "whether to use Barzilai-Borwein step-size updates in Nesterov optimization",
+        "description": "Use Barzilai-Borwein steps in Nesterov optimization (0, 1, or auto for movable macros)",
         "default": 0
     },
     "net_weighting_nendpoints": {
@@ -465,6 +465,10 @@
     },
     "global_place_flag": {
         "description": "whether use global placement",
+        "default": 1
+    },
+    "abacus_legalize_flag": {
+        "description": "Run Abacus refinement after Greedy legalization, including fence regions and adaptive padding",
         "default": 1
     },
     "legalize_flag": {
@@ -596,7 +600,7 @@
         "default": 0
     },
     "macro_place_flag": {
-        "description": "whether enable two-stage macro placement",
+        "description": "Enable two-stage macro placement (0, 1, or auto for movable macros)",
         "default": 0
     },
     "macro_only": {

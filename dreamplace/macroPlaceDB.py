@@ -26,6 +26,7 @@ import pdb
 import itertools
 
 import dreamplace.ops.fence_region.fence_region as fence_region
+from dreamplace.flows.config.resolver import resolve_macro_flags
 from dreamplace.ops.openroad_handoff import OpenRoadHandoffController
 from dreamplace.ops.openroad_handoff import PlacementHandoffSession
 from dreamplace.ops.placeio_ecc.export_options import (
@@ -967,6 +968,7 @@ class MacroPlaceDB(object):
             "num_bins_x": getattr(params, "num_bins_x", None),
             "num_bins_y": getattr(params, "num_bins_y", None),
             "macro_place_flag": getattr(params, "macro_place_flag", False),
+            "use_bb": getattr(params, "use_bb", 0),
         }
 
     def _restore_topology_refresh_params(self, params):
@@ -992,6 +994,7 @@ class MacroPlaceDB(object):
         params.num_bins_x = baseline["num_bins_x"]
         params.num_bins_y = baseline["num_bins_y"]
         params.macro_place_flag = baseline["macro_place_flag"]
+        params.use_bb = baseline["use_bb"]
 
     def _decode_name(self, value):
         if isinstance(value, bytes):
@@ -5310,6 +5313,7 @@ class MacroPlaceDB(object):
 
         # set macros
         self.update_macros(params)
+        resolve_macro_flags(params, self.num_movable_macros > 0)
 
         # set net weights for improved HPWL % RSMT correlation
         if params.risa_weights == 1:
@@ -5481,8 +5485,6 @@ row height = %g, site width = %g
         total_cell_space_area = self.total_space_area - self.total_movable_macro_area
         cell_utilization = total_movable_cell_area / total_cell_space_area
         self.total_movable_cell_area = total_movable_cell_area
-        if self.total_movable_macro_area <= 0:
-            params.macro_place_flag = False
 
         content += "total_movable_node_area = %g, total_fixed_node_area = %g, total_space_area = %g\ntotal_movable_cell_area = %g, total_movable_macro_area = %g\n" % \
             (self.total_movable_node_area, self.total_fixed_node_area,

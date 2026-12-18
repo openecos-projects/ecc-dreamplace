@@ -31,6 +31,21 @@ optional OpenROAD adapter can be built against an existing external installation
 with `-DDREAMPLACE_USE_EXTERNAL_OPENROAD=ON` and
 `-DOPENROAD_EXTERNAL_INSTALL_PREFIX=/path/to/openroad/install`.
 
+### Legalization
+
+Greedy clips free intervals against fixed obstacles once and reuses the
+initial intervals in both search directions. Movable macro legalization
+reserves whole sites and rows without modifying the input dimensions.
+
+In DREAMPlace JSON, `abacus_legalize_flag` defaults to `1`. Set it to `0` to
+keep the checked Greedy result and skip Abacus for ordinary placement,
+retries, fence regions and adaptive padding. This leaves M2 checks enabled.
+
+`macro_place_flag` and `use_bb` retain ECC's default of `0`. Set either to
+`"auto"` to enable it when global placement detects movable macros. Automatic
+selection stays off during timing optimization and mid-placement repair.
+Explicit `use_bb=1` also works on standard-cell designs.
+
 ### PyTorch-Based Differentiable STA
 
 The repository adds a PyTorch-based static timing analysis path that supports

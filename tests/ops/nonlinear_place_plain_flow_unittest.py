@@ -93,7 +93,7 @@ class PlainPlacementFlowTest(unittest.TestCase):
         self.assertEqual((padded.num_bins_x, padded.num_bins_y), (2, 2))
         self.assertGreater(padded.total_movable_node_area, unpadded.total_movable_node_area)
 
-    def _run(self, gpu, macro_only):
+    def _run(self, gpu, macro_only, auto=False):
         params = Params()
         schema = json.loads((Path(configure.__file__).parent / "params.json").read_text())
         params.fromJson({key: value["default"] for key, value in schema.items()})
@@ -121,11 +121,15 @@ class PlainPlacementFlowTest(unittest.TestCase):
         params.cell_padding_x = 0
         params.macro_halo_x = params.macro_halo_y = 0
         params.macro_only = macro_only
-        params.macro_place_flag = macro_only
+        params.macro_place_flag = "auto" if auto else macro_only
+        if auto:
+            params.use_bb = "auto"
         params.two_stage_flag = 0
         with tempfile.TemporaryDirectory(prefix="plain-placement-loop-") as directory:
             params.result_dir = directory
             db = make_placement_database(params)
+            if auto:
+                self.assertEqual((params.macro_place_flag, params.use_bb), (macro_only, macro_only))
             engine = NonLinearPlace(params, db, timer=None)
             rsmt, hpwl, metrics = engine(params, db)
             self.assertTrue(math.isfinite(float(hpwl)))
@@ -286,6 +290,11 @@ class PlainPlacementFlowTest(unittest.TestCase):
                 engine.data_collections.node_size_x[:2].cpu().numpy(), [2.0, 2.0]
             )
             self.assertTrue(engine.op_collections.legality_check_op(engine.pos[0]))
+
+    def test_cpu_auto_macro_detection(self):
+        for macro_only in (0, 1):
+            with self.subTest(macro_only=macro_only):
+                self._run(0, macro_only, auto=True)
 
     def test_cpu_macro_placement_without_routability(self):
         self._run(0, 1)

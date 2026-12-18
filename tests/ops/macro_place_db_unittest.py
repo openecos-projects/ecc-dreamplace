@@ -128,7 +128,7 @@ class MacroPlaceDBFixedAreaTest(unittest.TestCase):
         placedb.update_macros = lambda params: None
         placedb.pin_density_inflation = lambda *args: None
         placedb.set_routing_info = lambda route_file: None
-        placedb.scale = lambda shift_factor, scale_factor: None
+        placedb.scale = lambda shift_factor, scale_factor, *, skip_static_arrays: None
 
         params = types.SimpleNamespace(
             risa_weights=0,

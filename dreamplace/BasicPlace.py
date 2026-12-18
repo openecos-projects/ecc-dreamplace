@@ -2200,26 +2200,30 @@ class BasicPlace(nn.Module):
             for region_id in range(len(placedb.regions) + 1)
         ]
 
-        pos_ml_list = []
-        pos_gl_list = []
+        use_abacus = m2_rail_legalization.abacus_enabled(params)
 
         def build_legalization_op(pos):
             from dreamplace.replay_capture import capture
 
-            for i in range(len(placedb.regions) + 1):
-                pos, pos_ml, pos_gl = legal_ops[i][0](pos)
-                pos_ml_list.append(pos_ml)
-                pos_gl_list.append(pos_gl)
-            legal = self.op_collections.legality_check_op(pos)
-            if not legal:
+            refinements = []
+            for greedy, abacus in legal_ops:
+                pos, pos_ml, pos_gl = greedy(pos)
+                if use_abacus:
+                    refinements.append((abacus, pos_ml, pos_gl))
+            if not self.op_collections.legality_check_op(pos):
                 logging.error("legality check failed in greedy legalization")
                 return pos
-            else:
-                # start abacus legalizer
-                for i in range(len(placedb.regions) + 1):
-                    pos = legal_ops[i][1](pos, pos_ml_list[i], pos_gl_list[i])
-                capture(params, placedb, pos, "fence_abacus")
-            return pos
+            if not use_abacus:
+                return pos
+
+            refined = pos.clone()
+            for abacus, pos_ml, pos_gl in refinements:
+                refined = abacus(refined, pos_ml, pos_gl)
+            if not self.op_collections.legality_check_op(refined):
+                logging.warning("Fence Abacus failed legality check, using legal Greedy result")
+                return pos
+            capture(params, placedb, refined, "fence_abacus")
+            return refined
 
         def build_individual_legalization_ops(pos, region_id):
             pos = legal_ops[region_id][0](pos)[0]
@@ -2258,11 +2262,10 @@ class BasicPlace(nn.Module):
         virtual_macros_size_y = (virtual_macros[:, 3] - virtual_macros[:, 1]).clamp(
             min=30
         )
-        virtual_macros[:, 0] = virtual_macros_center_x - \
-            virtual_macros_size_x / 2
-        virtual_macros[:, 1] = virtual_macros_center_y - \
-            virtual_macros_size_y / 2
-        virtual_macros_pos = virtual_macros[:, 0:2].t().contiguous()
+        virtual_macros_pos = torch.stack((
+            virtual_macros_center_x - virtual_macros_size_x / 2,
+            virtual_macros_center_y - virtual_macros_size_y / 2,
+        ))
 
         # node size
         node_size_x, node_size_y = (
@@ -2381,51 +2384,28 @@ class BasicPlace(nn.Module):
             device=node_size_x.device,
         ).fill_(data_collections.node2fence_region_map.max().item())
 
+        geometry = dict(
+            node_size_x=node_size_x,
+            node_size_y=node_size_y,
+            node_weights=num_pins_in_nodes,
+            flat_region_boxes=flat_region_boxes,
+            flat_region_boxes_start=flat_region_boxes_start,
+            node2fence_region_map=node2fence_region_map,
+            xl=placedb.xl,
+            yl=placedb.yl,
+            xh=placedb.xh,
+            yh=placedb.yh,
+            site_width=placedb.site_width,
+            row_height=placedb.row_height,
+            num_movable_nodes=num_movable_nodes_fence_region,
+            num_terminal_NIs=placedb.num_terminal_NIs,
+            num_filler_nodes=num_filler_nodes_fence_region,
+        )
         ml = macro_legalize.MacroLegalize(
-            node_size_x=node_size_x,
-            node_size_y=node_size_y,
-            node_weights=num_pins_in_nodes,
-            flat_region_boxes=flat_region_boxes,
-            flat_region_boxes_start=flat_region_boxes_start,
-            node2fence_region_map=node2fence_region_map,
-            # fp_info=data_collections.fp_info,
-            num_bins_x=params.num_bins_x,
-            num_bins_y=params.num_bins_y,
-            num_movable_nodes=num_movable_nodes_fence_region,
-            num_terminal_NIs=placedb.num_terminal_NIs,
-            num_filler_nodes=num_filler_nodes_fence_region,
+            **geometry, num_bins_x=params.num_bins_x, num_bins_y=params.num_bins_y
         )
-
-        gl = greedy_legalize.GreedyLegalize(
-            node_size_x=node_size_x,
-            node_size_y=node_size_y,
-            node_weights=num_pins_in_nodes,
-            flat_region_boxes=flat_region_boxes,
-            flat_region_boxes_start=flat_region_boxes_start,
-            node2fence_region_map=node2fence_region_map,
-            # fp_info=data_collections.fp_info,
-            num_bins_x=1,
-            num_bins_y=64,
-            # num_bins_x=64, num_bins_y=64,
-            num_movable_nodes=num_movable_nodes_fence_region,
-            num_terminal_NIs=placedb.num_terminal_NIs,
-            num_filler_nodes=num_filler_nodes_fence_region,
-        )
-        # for standard cell legalization
-        al = abacus_legalize.AbacusLegalize(
-            node_size_x=node_size_x,
-            node_size_y=node_size_y,
-            node_weights=num_pins_in_nodes,
-            flat_region_boxes=flat_region_boxes,
-            flat_region_boxes_start=flat_region_boxes_start,
-            node2fence_region_map=node2fence_region_map,
-            # fp_info=data_collections.fp_info,
-            num_bins_x=1,
-            num_bins_y=64,
-            num_movable_nodes=num_movable_nodes_fence_region,
-            num_terminal_NIs=placedb.num_terminal_NIs,
-            num_filler_nodes=num_filler_nodes_fence_region,
-        )
+        gl = greedy_legalize.GreedyLegalize(**geometry, num_bins_x=1, num_bins_y=64)
+        al = abacus_legalize.AbacusLegalize(**geometry, num_bins_x=1, num_bins_y=64)
 
         def build_greedy_legalization_op(pos):
             # reconstruct pos for fence region

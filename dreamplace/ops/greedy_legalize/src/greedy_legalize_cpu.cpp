@@ -11,6 +11,7 @@
 #include <vector>
 #include <algorithm>
 #include <numeric>
+#include <utility>
 #include "function_cpu.h"
 
 DREAMPLACE_BEGIN_NAMESPACE
@@ -31,25 +32,36 @@ int greedyLegalizationCPU(
         T anchor_boost
         )
 {
-    float milliseconds = 0; 
+    float milliseconds = 0;
+    num_bins_x = 1;
+    const T initial_bin_width = xh - xl;
+    const T initial_bin_height = std::max(ceilDiv(yh - yl, row_height) * row_height, row_height);
+    const int initial_bins_y = ceilDiv(yh - yl, initial_bin_height);
+    const T blank_bin_size_y = row_height;
+    const int blank_num_bins_y = floorDiv(yh - yl, row_height);
+    dreamplacePrint(kDEBUG, "Standard cell legalization blank_num_bins_y = %d\n", blank_num_bins_y);
 
-    // first from right to left 
-    // then from left to right 
+    // Both passes start from the same fixed geometry. Only the movable
+    // coordinates change between the right-to-left and left-to-right scans.
+    std::vector<std::vector<Blank<T>>> initial_blanks(blank_num_bins_y);
+    {
+        std::vector<std::vector<int>> fixed(initial_bins_y);
+        distributeFixedCells2BinsCPU(db, init_x, init_y, node_size_x, node_size_y,
+                initial_bin_width, initial_bin_height, xl, yl, xh, yh, num_bins_x,
+                initial_bins_y, num_nodes, num_movable_nodes, fixed);
+        distributeBlanks2BinsCPU(init_x, init_y, node_size_x, node_size_y, fixed,
+                initial_bin_width, initial_bin_height, blank_bin_size_y, xl, yl, xh, yh,
+                site_width, row_height, num_bins_x, initial_bins_y, blank_num_bins_y,
+                initial_blanks);
+    }
+
     for (int i = 0; i < 2; ++i)
     {
-        num_bins_x = 1; 
-        num_bins_y = 1;
-        // adjust bin sizes 
-        T bin_size_x = div((xh-xl), num_bins_x); 
-        T bin_size_y = div((yh-yl), num_bins_y); 
-        bin_size_y = std::max((T)(ceilDiv(bin_size_y, row_height)*row_height), (T)row_height);
-
-        num_bins_y = ceilDiv((yh-yl), bin_size_y);
-
-        // bin dimension in y direction for blanks is different from that for cells 
-        T blank_bin_size_y = row_height; 
-        int blank_num_bins_y = floorDiv((yh-yl), blank_bin_size_y); 
-        dreamplacePrint(kDEBUG, "%s blank_num_bins_y = %d\n", "Standard cell legalization", blank_num_bins_y);
+        num_bins_y = initial_bins_y;
+        T bin_size_x = initial_bin_width;
+        T bin_size_y = initial_bin_height;
+        auto bin_blanks = i == 0 ? initial_blanks : std::move(initial_blanks);
+        std::vector<std::vector<Blank<T>>> bin_blanks_copy;
 
         // allocate bin cells 
         std::vector<std::vector<int> > bin_cells (num_bins_x*num_bins_y); 
@@ -66,37 +78,6 @@ int greedyLegalizationCPU(
                 num_nodes, num_movable_nodes, 
                 bin_cells
                 );
-
-        // allocate bin fixed cells 
-        std::vector<std::vector<int> > bin_fixed_cells (num_bins_x*num_bins_y); 
-
-        // distribute fixed cells to bins 
-        distributeFixedCells2BinsCPU(
-                db, 
-                init_x, init_y, 
-                node_size_x, node_size_y, 
-                bin_size_x, bin_size_y, 
-                xl, yl, xh, yh, 
-                num_bins_x, num_bins_y, 
-                num_nodes, num_movable_nodes, 
-                bin_fixed_cells
-                ); 
-
-        // allocate bin blanks 
-        std::vector<std::vector<Blank<T> > > bin_blanks (num_bins_x*blank_num_bins_y); 
-        std::vector<std::vector<Blank<T> > > bin_blanks_copy (num_bins_x*blank_num_bins_y); 
-
-        // distribute blanks to bins 
-        distributeBlanks2BinsCPU(
-                init_x, init_y, 
-                node_size_x, node_size_y, 
-                bin_fixed_cells, 
-                bin_size_x, bin_size_y, blank_bin_size_y, 
-                xl, yl, xh, yh, 
-                site_width, row_height, 
-                num_bins_x, num_bins_y, blank_num_bins_y, 
-                bin_blanks
-                ); 
 
         int num_unplaced_cells_host;
         int min_unplaced_node_size_x_host;

@@ -130,6 +130,23 @@ def plot(figname,
     #print(session.run(masked_grads))
 
 class GreedyLegalizeOpTest(unittest.TestCase):
+    def test_fractional_obstacle_clips_both_rows(self):
+        # The fixed box ends at x=4.25 and reaches just into the next row.
+        # A four-site cell only fits to its right, starting at site 5.
+        for dtype in (torch.float32, torch.float64):
+            with self.subTest(dtype=dtype):
+                pos = torch.tensor([4, 4, 3, 0, 1, 0], dtype=dtype)
+                op = greedy_legalize.GreedyLegalize(
+                    torch.tensor([4, 4, 1.25], dtype=dtype),
+                    torch.tensor([1, 1, 1.002], dtype=dtype),
+                    torch.ones(3, dtype=dtype), torch.empty(0, dtype=dtype),
+                    torch.tensor([0], dtype=torch.int32), torch.zeros(3, dtype=torch.int32),
+                    xl=0, yl=0, xh=9, yh=2, site_width=1, row_height=1,
+                    num_bins_x=1, num_bins_y=64, num_movable_nodes=2,
+                    num_terminal_NIs=0, num_filler_nodes=0,
+                )
+                self.assertEqual(op(pos, pos).tolist(), [5, 5, 3, 0, 1, 0])
+
     def test_search_down_from_highest_legal_start_row(self):
         # An obstacle covers the top three rows. Moving below it costs six
         # units. Keep the top row on a tie, but search lower if that wins.

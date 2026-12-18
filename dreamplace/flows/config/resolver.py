@@ -590,13 +590,45 @@ _PADDING_CAPS = {
 GP_DEFAULT_KEYS = ("fast_egr_l_shape_flag", "fast_egr_area_adjust_flag", *_PADDING_CAPS)
 
 
+def _is_auto(value):
+    return isinstance(value, str) and value.strip().lower() == "auto"
+
+
+def _placement_flag(params, name, default=False):
+    value = getattr(params, name, default)
+    if name == "macro_place_flag" and _is_auto(value):
+        return False  # Keep cell placement defaults until macro detection.
+    if isinstance(value, str):
+        return value.strip().lower() not in ("", "0", "false", "no", "off")
+    return bool(value)
+
+
+def resolve_macro_flags(params, has_movable_macros):
+    """Resolve opt-in macro defaults before padding and optimizer setup."""
+    auto = (
+        has_movable_macros
+        and _placement_flag(params, "global_place_flag", True)
+        and not _placement_flag(params, "timing_opt_enabled")
+        and not _placement_flag(params, "repair_buffering_midplace_enable")
+    )
+    for name in ("macro_place_flag", "use_bb"):
+        value = getattr(params, name, 0)
+        if _is_auto(value):
+            value = int(auto)
+            logging.info("Resolved %s=auto to %d", name, value)
+        elif value not in (0, 1, "0", "1"):
+            raise ValueError(f"{name} must be 0, 1, or auto")
+        setattr(params, name, int(value))
+    if not has_movable_macros:
+        params.macro_place_flag = 0
+    if params.macro_place_flag:
+        apply_fast_egr_defaults(params)
+
+
 def apply_fast_egr_defaults(params):
     """Apply flow-specific FastEGR and padding defaults."""
     def enabled(name, default=False):
-        value = getattr(params, name, default)
-        if isinstance(value, str):
-            return value.strip().lower() not in ("", "0", "false", "no", "off")
-        return bool(value)
+        return _placement_flag(params, name, default)
 
     flow = (
         getattr(params, "flow_kind", None)
@@ -846,7 +878,7 @@ def apply_flow_defaults(params):
             or _param_enabled(params, "openroad_handoff_enable")
             or str(getattr(params, "place_io_engine", "ecc") or "ecc") != "ecc"
             or not getattr(params, "global_place_flag", True)
-            or _param_enabled(params, "macro_place_flag")
+            or _placement_flag(params, "macro_place_flag")
         ):
             window_defaults["repair_buffering_midplace_enable"] = False
         if _pin2pin_timing_placement_enabled(params):

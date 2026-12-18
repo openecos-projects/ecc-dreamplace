@@ -384,6 +384,17 @@ bool macroLegalizationLauncher(LegalizationDB<T> db) {
     return true;
   }
 
+  // Reserve whole sites and rows for movable macros. The caller still owns
+  // the physical dimensions used by downstream placement and DEF export.
+  std::vector<T> widths(db.node_size_x, db.node_size_x + db.num_nodes);
+  std::vector<T> heights(db.node_size_y, db.node_size_y + db.num_nodes);
+  for (int id : macros) {
+    widths[id] = ceilDiv(widths[id], db.site_width) * db.site_width;
+    heights[id] = ceilDiv(heights[id], db.row_height) * db.row_height;
+  }
+  db.node_size_x = widths.data();
+  db.node_size_y = heights.data();
+
   // fixed macros
   std::vector<int> fixed_macros;
   fixed_macros.reserve(db.num_nodes - db.num_movable_nodes);

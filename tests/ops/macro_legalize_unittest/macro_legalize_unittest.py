@@ -129,6 +129,28 @@ def plot(figname,
     #print(session.run(masked_grads))
 
 class MacroLegalizeOpTest(unittest.TestCase):
+    def test_fractional_macros_reserve_whole_sites_and_rows(self):
+        # Rounding only the positions used to leave 0.3 units of overlap.
+        cases = [
+            ([2, 6.5, 2, 2], 16, 16, [2, 8, 2, 2]),
+            ([2, 2, 2, 12.5], 8, 28, [2, 2, 2, 14]),
+        ]
+        for dtype in (torch.float32, torch.float64):
+            for start, xh, yh, expected in cases:
+                with self.subTest(dtype=dtype, start=start):
+                    pos = torch.tensor(start, dtype=dtype)
+                    sizes = torch.tensor([[4.3, 4.3], [10.3, 10.3]], dtype=dtype)
+                    original = sizes.clone()
+                    op = macro_legalize.MacroLegalize(
+                        *sizes, torch.ones(2, dtype=dtype), torch.empty(0, dtype=dtype),
+                        torch.tensor([0], dtype=torch.int32), torch.zeros(2, dtype=torch.int32),
+                        xl=0, yl=0, xh=xh, yh=yh, site_width=2, row_height=2,
+                        num_bins_x=1, num_bins_y=1, num_movable_nodes=2,
+                        num_terminal_NIs=0, num_filler_nodes=0,
+                    )
+                    self.assertEqual(op(pos, pos).tolist(), expected)
+                    self.assertTrue(torch.equal(sizes, original))
+
     def test_greedyLegalizeRandom(self):
         dtype = np.float64
 

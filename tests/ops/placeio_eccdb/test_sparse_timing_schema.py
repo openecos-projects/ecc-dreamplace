@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from dreamplace.ops.placeio_eccdb.setup_reference import SetupReference
 from dreamplace.ops.placeio_eccdb.sparse_timing_schema import (
     STATE_KEYS,
     model_digest,
@@ -270,3 +271,19 @@ def test_unsupported_constraints_remain_visible_and_stop_optimization(pydb):
     view = read_sparse_timing_view(pydb)
     with pytest.raises(RuntimeError, match="through transitions"):
         view.require_supported()
+
+def test_setup_reference_survives_repeated_pin_permutations(pydb):
+    pydb.node_names = []
+    pydb.main_id_2_cell_id_start = pydb.cell_id_2_arc_id_start = [0]
+    pydb.flat_libarc_info = []
+    pydb.inst_main_id = pydb.inst_libcell_offset = []
+    reference = SetupReference.capture(pydb)
+    initial = pydb.timing_sparse["model_digest"]
+    pydb.pin_names[:2] = ["q_jtag", "q_sys"]
+    pydb.timing_sparse = reference.remap(pydb)
+    read_sparse_timing_view(pydb)
+    assert pydb.timing_sparse["arrays"]["state_domain"].tolist()[:2] == [1, 0]
+    pydb.pin_names[:2] = ["q_sys", "q_jtag"]
+    pydb.timing_sparse = reference.remap(pydb)
+    read_sparse_timing_view(pydb)
+    assert pydb.timing_sparse["model_digest"] == initial

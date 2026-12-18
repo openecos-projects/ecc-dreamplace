@@ -19,6 +19,7 @@ def refresh(backend, refresh_mode, rebuild_mode):
         backend.timing_enabled = False
         backend.pydb = None
         backend.sparse_timing_view = None
+        backend._setup_reference = None
         backend.backend_caps = ecc_backend_caps(backend="eccdb")
         raise
     backend.refresh_generation += 1

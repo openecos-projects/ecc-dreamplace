@@ -208,7 +208,7 @@ def test_node_pin_order_follows_timing_carrier(monkeypatch, with_sta, repair, mi
         repair_buffering_midplace_enable=midplace,
     )
     EccdbPlaceIOBackend(Database(), params)
-    assert factory.call_args.args[1]["node_pins_in_connectivity_order"] is (
+    assert factory.call_args.args[1]["rebuild_timing_carrier"] is (
         with_sta in (True, "1") and (repair == 1 or midplace == "on")
     )
 
@@ -442,3 +442,92 @@ def test_refresh_reports_new_generation(timing_backend):
         "refresh_generation": 8,
         "timing_schema_version": 3,
     }
+
+
+def test_position_refresh_keeps_timing_pin_ids_after_resize():
+    original = SimpleNamespace(
+        node_names=["src", "sink"], net_names=["n"], pin_names=["src:Y", "sink:A"],
+        pin2node_map=np.array([0, 1]), pin2net_map=np.array([0, 0]),
+        flat_node2pin_map=np.array([0, 1]), flat_node2pin_start_map=np.array([0, 1, 2]),
+        pin_offset_x=np.array([1, 2]), pin_offset_y=np.array([3, 4]),
+    )
+    table = ColumnarPlaceTable(original, SimpleNamespace(net2driver_pin_map=np.array([0])), None)
+    ids = table.pin_name2id_map
+    rows = table.node2pin_map
+    updated = SimpleNamespace(
+        node_names=["src", "sink"], net_names=["n"], pin_names=["sink:A", "src:Y"],
+        pin2node_map=np.array([1, 0]), pin2net_map=np.array([0, 0]),
+        pin_offset_x=np.array([10, 20]), pin_offset_y=np.array([30, 40]), pin_direct=["FS", "N"],
+        node_x=np.array([4, 6]), node_y=np.array([0, 2]), node_orient=["N", "FS"],
+        node_size_x=np.array([3, 2]), node_size_y=np.array([2, 2]),
+    )
+    table.refresh_positions(updated)
+    assert table.pin_name2id_map is ids and table.node2pin_map is rows
+    assert table.pin_names[table.net2driver_pin_map[0]] == "src:Y"
+    assert table.node_x is updated.node_x
+    assert table.pin_direct == ["N", "FS"]
+    np.testing.assert_array_equal(table.pin_offset_x, [20, 10])
+    np.testing.assert_array_equal(table.pin_offset_y, [40, 30])
+    assert not table.pin_offset_x.flags.writeable and not table.pin_offset_y.flags.writeable
+    assert original.pin_offset_x.tolist() == [1, 2]
+    for key, value in [
+        ("net_names", ["changed"]), ("pin_names", ["src:Y", "src:Y"]),
+        ("pin_names", ["unknown", "src:Y"]), ("pin2node_map", np.array([0, 1])),
+        ("pin2net_map", np.array([1, 0])),
+    ]:
+        invalid = SimpleNamespace(**{**vars(updated), key: value})
+        with pytest.raises(RuntimeError, match="topology changed"):
+            table.refresh_positions(invalid)
+        assert table.pin_offset_x.tolist() == [20, 10]
+
+    reconnected = SimpleNamespace(**{**vars(original), "pin2net_map": np.array([0, 1])})
+    with pytest.raises(RuntimeError, match="topology changed"):
+        table.refresh_positions(reconnected)
+
+
+def test_libarc_rows_support_indexing_and_row_slices():
+    timing = SimpleNamespace(
+        flat_libarc_source_ports=["A", "B", "C"], flat_libarc_sink_ports=["Y"] * 3,
+        flat_libarc_info_indices=np.array([[1, 2], [3, 4], [5, 6]]),
+    )
+    rows = ColumnarPlaceTable(None, timing, None).flat_libarc_info
+    assert rows[1] == ("B", "Y", 3, 4)
+    assert list(rows[1:]) == list(rows)[1:]
+
+
+@pytest.mark.parametrize(
+    "inputs, hold, eligible",
+    [
+        ({}, False, True),
+        ({"timing_mode": "model_only"}, False, True),
+        ({"timing_mode": "complete"}, False, False),
+        ({"timing_model_only": False}, False, False),
+        ({"timing_model_only": "false"}, False, False),
+        ({"timing_model_only": "0"}, False, False),
+        ({"timing_model_only": None}, False, True),
+        ({"spef_path": "design.spef"}, False, False),
+        ({}, True, False),
+    ],
+)
+def test_setup_remap_uses_resolved_clock_mode(monkeypatch, inputs, hold, eligible):
+    timing = SimpleNamespace(has_propagated_clock=0, timing_parasitics_initialization="none")
+    session = Mock()
+    session.refresh_timing.return_value = timing
+    factory = Mock(return_value=session)
+    monkeypatch.setattr(sys.modules[__name__], "PlaceSession", factory, raising=False)
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.timing_schema.validate_timing_schema", lambda table: object())
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.hold_schema.read_hold_timing_schema", lambda table: None)
+    capture = Mock()
+    monkeypatch.setattr(place_io.SetupReference, "capture", capture)
+    params = SimpleNamespace(
+        with_sta=True, repair_buffering_enable=True, timing_hold_enabled=hold, design_inputs=inputs
+    )
+    backend = EccdbPlaceIOBackend(Database(), params)
+    assert factory.call_args.args[1]["timing_model_only"] is False
+    assert capture.called == eligible
+    backend.read_tables("incremental_sizing")
+    assert capture.return_value.remap.call_count == int(eligible)
+    timing.has_propagated_clock = 1
+    backend.read_tables("full_rebuild")
+    assert backend._setup_reference is None
+    assert capture.return_value.remap.call_count == int(eligible)

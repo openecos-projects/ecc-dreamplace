@@ -1,8 +1,14 @@
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 import numpy as np
 
+from dreamplace.cell_padding import (
+    cell_padding_report,
+    record_cell_padding_reduction,
+    record_requested_cell_padding,
+)
 from dreamplace.macroPlaceDB import (
     MAX_MOVABLE_UTILIZATION,
     MacroPlaceDB,
@@ -68,6 +74,10 @@ class CellPaddingGeometryTest(unittest.TestCase):
         placedb._apply_cell_padding(params)
 
         self.assertEqual((params.cell_padding_x, placedb.cell_padding_x), (6.0, 6.0))
+        self.assertEqual(
+            cell_padding_report(params),
+            {"requested_sites": 3, "effective_sites": 3, "reduced_by": []},
+        )
         np.testing.assert_array_equal(placedb.node_size_x, [22.0, 32.0])
         np.testing.assert_array_equal(placedb.node_x, [-6.0, 4.0])
         np.testing.assert_array_equal(placedb.pin_offset_x, [7.0, 8.0])
@@ -112,6 +122,10 @@ class CellPaddingGeometryTest(unittest.TestCase):
 
         self.assertEqual(params.cell_padding_x, 4.0)
         self.assertEqual(placedb.cell_padding_x, 4.0)
+        self.assertEqual(
+            cell_padding_report(params),
+            {"requested_sites": 20, "effective_sites": 4, "reduced_by": ["utilization"]},
+        )
         np.testing.assert_array_equal(placedb.node_size_x, [18.0, 28.0])
         np.testing.assert_array_equal(placedb.node_x, [-4.0, 6.0])
         np.testing.assert_array_equal(placedb.pin_offset_x, [5.0, 6.0])
@@ -338,6 +352,71 @@ class CellPaddingGeometryTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             Params().fromJson({"cell_padding_sites": -1})
+
+
+class CellPaddingReportTest(unittest.TestCase):
+    def test_a_run_without_padding_has_no_report(self):
+        self.assertIsNone(cell_padding_report(SimpleNamespace(cell_padding_x=0)))
+        # A stand-in that answers every attribute is not a report either.
+        self.assertIsNone(cell_padding_report(mock.Mock()))
+
+    def test_a_failed_legalization_lowers_the_effective_padding(self):
+        params = SimpleNamespace()
+        record_requested_cell_padding(params, 4.0, 2.0)
+
+        record_cell_padding_reduction(params, 2.0, "legalization")
+        record_cell_padding_reduction(params, 0.0, "legalization")
+
+        self.assertEqual(
+            cell_padding_report(params),
+            {"requested_sites": 2, "effective_sites": 0, "reduced_by": ["legalization"]},
+        )
+
+    def test_both_causes_are_named_in_the_order_they_happened(self):
+        params = SimpleNamespace()
+        record_requested_cell_padding(params, 3.0, 1.0)
+
+        record_cell_padding_reduction(params, 2.0, "utilization")
+        record_cell_padding_reduction(params, 1.0, "legalization")
+
+        self.assertEqual(
+            cell_padding_report(params),
+            {
+                "requested_sites": 3,
+                "effective_sites": 1,
+                "reduced_by": ["utilization", "legalization"],
+            },
+        )
+
+    def test_the_first_request_stands_and_padding_never_goes_back_up(self):
+        params = SimpleNamespace()
+        record_requested_cell_padding(params, 2.0, 1.0)
+        record_cell_padding_reduction(params, 0.0, "legalization")
+
+        # A database rebuilt later in the run applies the padding again.
+        record_requested_cell_padding(params, 1.0, 1.0)
+        record_cell_padding_reduction(params, 1.0, "utilization")
+
+        self.assertEqual(
+            cell_padding_report(params),
+            {"requested_sites": 2, "effective_sites": 0, "reduced_by": ["legalization"]},
+        )
+
+    def test_a_reduction_without_a_request_is_ignored(self):
+        params = SimpleNamespace()
+
+        record_cell_padding_reduction(params, 0.0, "legalization")
+
+        self.assertIsNone(cell_padding_report(params))
+
+    def test_the_record_is_not_a_parameter(self):
+        from dreamplace.Params import Params
+
+        params = Params()
+        record_requested_cell_padding(params, 1.0, 1.0)
+
+        self.assertNotIn("_cell_padding_report", params.toJson())
+        self.assertEqual(cell_padding_report(params)["requested_sites"], 1)
 
 
 if __name__ == "__main__":

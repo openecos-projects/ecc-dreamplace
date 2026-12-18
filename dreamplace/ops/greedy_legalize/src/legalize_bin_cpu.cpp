@@ -87,6 +87,7 @@ void legalizeBinCPU(
             blank_initial_bin_id_y = std::min(blank_bin_id_yh-1, std::max(blank_bin_id_yl, blank_initial_bin_id_y));
             int blank_bin_id_dist_y = std::max(blank_initial_bin_id_y+1, blank_bin_id_yh-blank_initial_bin_id_y); 
 
+            const int last_start_row = blank_bin_id_yh - num_node_rows;
             int best_blank_bin_id_y = -1;
             int best_blank_bi[num_node_rows]; 
             std::fill(best_blank_bi, best_blank_bi+num_node_rows, -1); 
@@ -96,9 +97,21 @@ void legalizeBinCPU(
             for (int bin_id_offset_y = 0; abs(bin_id_offset_y) < blank_bin_id_dist_y; bin_id_offset_y = (bin_id_offset_y > 0)? -bin_id_offset_y : -(bin_id_offset_y-1))
             {
                 int blank_bin_id_y = blank_initial_bin_id_y+bin_id_offset_y;
-                if (blank_bin_id_y < blank_bin_id_yl || blank_bin_id_y+num_node_rows > blank_bin_id_yh)
+                if (blank_bin_id_y < blank_bin_id_yl || blank_bin_id_y > last_start_row)
                 {
-                    continue; 
+                    continue;
+                }
+                // The search alternates +d, -d. Once +d is above the last legal
+                // start row, all remaining rows are lower. Vertical distance alone
+                // then bounds their Manhattan cost. Keep the same one-row margin.
+                if (bin_id_offset_y < 0 && best_blank_bin_id_y >= 0 &&
+                    blank_initial_bin_id_y - bin_id_offset_y > last_start_row)
+                {
+                    const T row_y = yl + blank_bin_id_y * blank_bin_size_y;
+                    if (init_yl - row_y > best_cost + row_height)
+                    {
+                        break;
+                    }
                 }
                 int blank_bin_id = bin_id_x*blank_num_bins_y+blank_bin_id_y; 
                 const std::vector<Blank<T> >& blanks = bin_blanks.at(blank_bin_id);

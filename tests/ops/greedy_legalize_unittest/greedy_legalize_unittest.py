@@ -8,6 +8,7 @@ import os
 import sys
 import numpy as np
 import unittest
+from itertools import product
 import cairocffi as cairo 
 import time 
 
@@ -129,6 +130,30 @@ def plot(figname,
     #print(session.run(masked_grads))
 
 class GreedyLegalizeOpTest(unittest.TestCase):
+    def test_search_down_from_highest_legal_start_row(self):
+        # An obstacle covers the top three rows. Moving below it costs six
+        # units. Keep the top row on a tie, but search lower if that wins.
+        cases = [(14, 14, 0), (15, 8, 6), (24, 8, 6)]
+        for dtype, height, (width, x, drop) in product(
+            (torch.float32, torch.float64), (2, 4), cases
+        ):
+            with self.subTest(dtype=dtype, height=height, obstacle_width=width):
+                top = 25 - height
+                pos = torch.tensor([8, 0, top, 19], dtype=dtype)
+                legalize = greedy_legalize.GreedyLegalize(
+                    node_size_x=torch.tensor([2, width], dtype=dtype),
+                    node_size_y=torch.tensor([height, 6], dtype=dtype),
+                    node_weights=torch.ones(2, dtype=dtype),
+                    flat_region_boxes=torch.empty(0, dtype=dtype),
+                    flat_region_boxes_start=torch.tensor([0], dtype=torch.int32),
+                    node2fence_region_map=torch.full((2,), 2147483647, dtype=torch.int32),
+                    xl=0, yl=5, xh=24, yh=25, site_width=1, row_height=2,
+                    num_bins_x=1, num_bins_y=64, num_movable_nodes=1,
+                    num_terminal_NIs=0, num_filler_nodes=0,
+                )
+                expected = torch.tensor([x, 0, top - drop, 19], dtype=dtype)
+                torch.testing.assert_close(legalize(pos, pos), expected, rtol=0, atol=0)
+
     def test_fixed_obstacles_across_row_boundaries(self):
         # Four rows start at y=7. The first obstacle extends below the core,
         # the second clips three rows, and the third extends above the core.

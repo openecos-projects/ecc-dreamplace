@@ -4,6 +4,7 @@ import json
 import math
 import operator
 import shutil
+from copy import copy
 from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 from itertools import chain, compress
@@ -14,9 +15,10 @@ from tempfile import TemporaryDirectory
 import numpy as np
 
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
-from dreamplace.ops.placeio_eccdb.export_options import PyDbExportOptions, resolve_flag
+from dreamplace.ops.placeio_eccdb.export_options import PyDbExportOptions, parse_flag, resolve_flag
 
 from .backend_caps import DEFAULT_BACKEND_CAPS
+from .setup_reference import SetupReference
 
 _SIZING_CHUNK_SIZE = 65536
 
@@ -108,6 +110,13 @@ class _ZippedRows:
         return zip(*self._columns)
 
 
+class _ArcRows(_ZippedRows):
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return _ArcRows(*(column[index] for column in self._columns))
+        return tuple(column[operator.index(index)] for column in self._columns)
+
+
 class _ColumnDictRows(_ZippedRows):
     def __init__(self, columns):
         super().__init__(*columns.values())
@@ -185,6 +194,50 @@ class ColumnarPlaceTable:
         rows.setflags(write=False)
         return rows
 
+    def refresh_positions(self, geometry):
+        """Keep pin IDs valid for the current timing view until its next refresh."""
+        old = self.geometry
+        mismatch = "placement topology changed during position refresh"
+        if old.node_names != geometry.node_names or old.net_names != geometry.net_names:
+            raise RuntimeError(mismatch)
+        if old.pin_names == geometry.pin_names:
+            if not np.array_equal(old.pin2node_map, geometry.pin2node_map) or not np.array_equal(
+                old.pin2net_map, geometry.pin2net_map
+            ):
+                raise RuntimeError(mismatch)
+            self.geometry = geometry
+            return
+
+        # A compatible cell resize can reinsert its pins into the same nets.
+        # Only the pin-indexed geometry changes in this timing generation.
+        by_name = {name: i for i, name in enumerate(geometry.pin_names)}
+        if (
+            len(by_name) != len(geometry.pin_names)
+            or len(by_name) != len(old.pin_names)
+            or len(self.pin_name2id_map) != len(old.pin_names)
+        ):
+            raise RuntimeError(mismatch)
+        try:
+            order = np.fromiter(map(by_name.__getitem__, old.pin_names), dtype=np.intp)
+        except KeyError as exc:
+            raise RuntimeError(mismatch) from exc
+        if not np.array_equal(old.pin2node_map, geometry.pin2node_map[order]) or not np.array_equal(
+            old.pin2net_map, geometry.pin2net_map[order]
+        ):
+            raise RuntimeError(mismatch)
+
+        updated = copy(old)
+        updated.node_x, updated.node_y = geometry.node_x, geometry.node_y
+        updated.node_size_x, updated.node_size_y = geometry.node_size_x, geometry.node_size_y
+        updated.node_orient = geometry.node_orient
+        # pin_direct records the physical orientation, not input/output direction.
+        updated.pin_direct = [geometry.pin_direct[i] for i in order]
+        updated.pin_offset_x = geometry.pin_offset_x[order]
+        updated.pin_offset_y = geometry.pin_offset_y[order]
+        updated.pin_offset_x.setflags(write=False)
+        updated.pin_offset_y.setflags(write=False)
+        self.geometry = updated
+
     def writable_pin_maps(self):
         """Return writable node2pin and net2pin rows backed by private CSR copies."""
         return (
@@ -202,7 +255,7 @@ class ColumnarPlaceTable:
 
     @property
     def flat_libarc_info(self):
-        return _ZippedRows(
+        return _ArcRows(
             self.flat_libarc_source_ports,
             self.flat_libarc_sink_ports,
             *self.flat_libarc_info_indices.T,
@@ -331,10 +384,23 @@ class EccdbPlaceIOBackend:
             resolve_flag(params, "repair_buffering_enable")
             or resolve_flag(params, "repair_buffering_midplace_enable")
         )
+        # Explicit full STA and extracted/hold analyses own their current checks.
+        # For pre-CTS repair also verify the resolved clock mode on every export.
+        model_only = inputs.get("timing_model_only")
+        if model_only is not None:
+            model_only = parse_flag("timing_model_only", model_only)
+        self._remap_setup = (
+            rebuild_timing_graph
+            and not spef_path
+            and not hold
+            and inputs.get("timing_mode") in (None, "model_only")
+            and model_only is not False
+        )
+        self._setup_reference = None
         self.session = PlaceSession(database, {
             **asdict(export),
             "with_routability": routability,
-            "node_pins_in_connectivity_order": rebuild_timing_graph,
+            "rebuild_timing_carrier": rebuild_timing_graph,
             "grid_x": grid_x,
             "grid_y": grid_y,
             "threads": int(inputs.get("thread_number") or 1),
@@ -345,7 +411,7 @@ class EccdbPlaceIOBackend:
             "spef_path": spef_path,
             "work_dir": str(inputs.get("work_dir") or ""),
             "timing_model_only": getattr(params, "timing_rc_mode", "placement") == "gr"
-            or bool(inputs.get("timing_model_only")),
+            or model_only is True,
         })
         self.pydb = None
         self.timing_enabled = timing
@@ -379,7 +445,15 @@ class EccdbPlaceIOBackend:
             from dreamplace.ops.placeio_eccdb.timing_schema import validate_timing_schema
 
             table.repair_library_source = self.repair_library_source
+            remap = self._remap_setup and not getattr(timing, "has_propagated_clock", True)
+            if not remap:
+                self._setup_reference = None
+            elif self._setup_reference is not None:
+                # The native min/hold snapshot stays paired with its own contexts.
+                table.timing_sparse = self._setup_reference.remap(table)
             self.sparse_timing_view = validate_timing_schema(table)
+            if remap and self._setup_reference is None and self.sparse_timing_view is not None:
+                self._setup_reference = SetupReference.capture(table)
             if self.hold_enabled:
                 from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
 
@@ -670,7 +744,7 @@ class PlaceIOFunction:
         if count and raw_db.timing_enabled:
             # Mid-placement repair retains the columnar table across this call.
             # Refresh its immutable positions and oriented pin offsets from ECCDB.
-            raw_db.pydb.geometry = raw_db.session.physical_table()
+            raw_db.pydb.refresh_positions(raw_db.session.physical_table())
         return count
 
     @staticmethod

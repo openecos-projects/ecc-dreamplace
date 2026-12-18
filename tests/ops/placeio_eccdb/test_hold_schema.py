@@ -129,6 +129,8 @@ def hold_backend(pydb, columnar_timing):
     backend.pydb = None
     backend.repair_library_source = None
     backend.timing_enabled = backend.hold_enabled = True
+    backend._setup_reference = None
+    backend._remap_setup = False
     backend.session = SimpleNamespace(
         physical_table=lambda *, fresh: geometry,
         refresh_timing=lambda mode: columnar_timing,

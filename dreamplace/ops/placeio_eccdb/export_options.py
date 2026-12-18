@@ -6,7 +6,10 @@ from numbers import Integral
 
 
 def resolve_flag(params, name, default=0):
-    value = getattr(params, name, default)
+    return parse_flag(name, getattr(params, name, default))
+
+
+def parse_flag(name, value):
     if isinstance(value, bool):
         return value
     if isinstance(value, str):

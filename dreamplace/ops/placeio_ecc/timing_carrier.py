@@ -6,6 +6,8 @@ those arrays and exports physical geometry without initializing ECC STA.
 
 from dataclasses import asdict
 
+from dreamplace.ops.placeio_common.sparse_timing_carrier import lookup_equivalent_arc
+
 from .export_options import PyDbExportOptions
 from .timing_schema import validate_timing_schema
 
@@ -95,7 +97,7 @@ class CommittedTimingPyDB:
     ):
         from dreamplace.ops.rebuffer import rebuffer_cpp
 
-        from .sparse_timing_carrier import (
+        from dreamplace.ops.placeio_common.sparse_timing_carrier import (
             _old_to_new_pin_map,
             rebuild_sparse_view_dict,
             remap_hold_carrier_metadata,
@@ -147,7 +149,6 @@ class CommittedTimingPyDB:
                 rebuild_base,
                 self,
                 rebuild_base.timing_sparse,
-                equivalent_arc_lut=_equivalent_arc_lut,
                 old_to_new_pin=old_to_new_pin,
             )
             if getattr(rebuild_base, "timing_min_sparse", None):
@@ -155,7 +156,6 @@ class CommittedTimingPyDB:
                     rebuild_base,
                     self,
                     rebuild_base.timing_min_sparse,
-                    equivalent_arc_lut=_equivalent_arc_lut,
                     old_to_new_pin=old_to_new_pin,
                 )
             self.timing_schema_version = 3
@@ -228,45 +228,6 @@ def sync_carrier_positions(raw_db, node_x, node_y):
     except AttributeError:
         pass
     return True
-
-
-def _equivalent_arc_lut(lib_arcs, arc_start, new_cell_id, old_lut, old_offset, cache=None):
-    if cache is not None:
-        key = (new_cell_id, old_lut, old_offset)
-        cached = cache.get(key)
-        if cached is not None:
-            return cached
-    begin = int(arc_start[new_cell_id])
-    end = int(arc_start[new_cell_id + 1])
-    if begin <= old_lut < end:
-        if cache is not None:
-            cache[(new_cell_id, old_lut, old_offset)] = old_lut
-        return old_lut
-    prev = lib_arcs[old_lut]
-    sig = (str(prev[0]), str(prev[1]), int(prev[4]), int(prev[5]))
-    rank = 0
-    if old_offset >= 0:
-        for lut in range(old_lut - old_offset, old_lut):
-            cur = lib_arcs[lut]
-            if (str(cur[0]), str(cur[1]), int(cur[4]), int(cur[5])) == sig:
-                rank += 1
-    matches = [
-        lut
-        for lut in range(begin, end)
-        if (
-            str(lib_arcs[lut][0]),
-            str(lib_arcs[lut][1]),
-            int(lib_arcs[lut][4]),
-            int(lib_arcs[lut][5]),
-        )
-        == sig
-    ]
-    if not matches or rank >= len(matches):
-        raise ValueError(f"current master {new_cell_id} does not contain timing arc {old_lut}")
-    res = matches[rank]
-    if cache is not None:
-        cache[(new_cell_id, old_lut, old_offset)] = res
-    return res
 
 
 def apply_inplace_carrier_sizing(raw_db, resizes, *, profile=None):
@@ -381,7 +342,7 @@ def apply_inplace_carrier_sizing(raw_db, resizes, *, profile=None):
                 for pos in range(a_begin, a_end):
                     arc_idx = int(inst_arcs[pos])
                     row = list(scheduled[arc_idx])
-                    new_lut = _equivalent_arc_lut(
+                    new_lut = lookup_equivalent_arc(
                         lib_arcs, arc_start, cell_id, int(row[3]), int(row[6]), lut_cache
                     )
                     info = info_cache.get(new_lut)
@@ -414,7 +375,7 @@ def apply_inplace_carrier_sizing(raw_db, resizes, *, profile=None):
                         continue
                     cell_id = resized_map[sink_node]
                     row_list = list(row)
-                    new_lut = _equivalent_arc_lut(
+                    new_lut = lookup_equivalent_arc(
                         lib_arcs, arc_start, cell_id, int(row_list[3]), int(row_list[7]), lut_cache
                     )
                     row_list[2] = cell_id

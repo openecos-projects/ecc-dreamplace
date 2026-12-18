@@ -198,3 +198,68 @@ def test_invalid_buffer_master_keeps_exact_error(backend, master, message, arc_s
         assert str(error.value) == message
     assert backend.pydb.arc_scans == arc_scans
     assert backend.pydb._buffer_action_cache.arcs == ({master: None} if arc_scans else {})
+
+
+def test_buffer_order_follows_source_and_segment_without_renumbering_actions(backend):
+    def branch(sink, parent, child, ratio):
+        return dict(
+            buffer_action("BUF", 1, sink),
+            segment_parent_node_id=parent,
+            segment_child_node_id=child,
+            segment_split_ratio=ratio,
+        )
+
+    actions = [
+        dict(buffer_action("BUF", 0, "other/A"), net_name="z"),
+        branch("u1/A", 2, 3, 0.25),
+        branch("u2/A", 1, 4, 0.25),
+        branch("u3/A", 1, 3, 0.75),
+        branch("u4/A", 1, 3, 0.25),
+        buffer_action("BUF", 0, "u1/A", "u2/A", "u3/A", "u4/A", "u5/A"),
+        branch("u5/A", 1, 3, 0.25),
+    ]
+
+    rows = backend.buffer_actions(actions)
+
+    assert [row["action_id"] for row in rows] == ["5", "4", "6", "3", "2", "1", "0"]
+    assert [row["parent_action_id"] for row in rows] == ["", "5", "5", "5", "5", "5", ""]
+
+
+def test_repeaters_on_one_segment_follow_the_current_sink_branch(backend):
+    action = dict(
+        buffer_action("BUF", 0, "u0/A"),
+        segment_parent_node_id=0,
+        segment_child_node_id=1,
+    )
+    rows = backend.buffer_actions([
+        dict(action, segment_split_ratio=0.75),
+        dict(action, segment_split_ratio=0.25),
+    ])
+    assert [(row["action_id"], row["parent_action_id"]) for row in rows] == [
+        ("1", ""), ("0", "1"),
+    ]
+
+
+def test_buffer_action_cannot_join_split_branches(backend):
+    actions = [
+        buffer_action("BUF", 0, "u0/A"),
+        buffer_action("BUF", 1, "u0/A", "u1/A"),
+    ]
+    with pytest.raises(ValueError, match="spans current branches"):
+        backend.buffer_actions(actions)
+
+
+def test_optional_segment_fields_and_legacy_overlap(backend):
+    first = buffer_action("BUF", None, "u0/A")
+    second = buffer_action("BUF", 0, "u1/A")
+    first.update(segment_parent_node_id=None, segment_child_node_id=None, segment_split_ratio=None)
+    assert [row["action_id"] for row in backend.buffer_actions([second, first])] == ["1", "0"]
+    with pytest.raises(ValueError, match="overlap"):
+        backend.buffer_actions([first, first])
+
+
+@pytest.mark.parametrize("ratio", [float("nan"), float("inf"), True, "0.5"])
+def test_buffer_order_rejects_invalid_ratio(backend, ratio):
+    action = dict(buffer_action("BUF", 0, "u/A"), segment_split_ratio=ratio)
+    with pytest.raises(ValueError, match="finite"):
+        backend.buffer_actions([action])

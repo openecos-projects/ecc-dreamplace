@@ -1,10 +1,13 @@
 import gzip
 import importlib
 import json
+import math
+import operator
 import shutil
 from dataclasses import asdict, dataclass, field, replace
 from functools import cached_property
 from itertools import chain, compress
+from numbers import Real
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -255,6 +258,31 @@ class ColumnarPlaceTable:
         }
 
 
+def _segment_index(action, key):
+    value = action.get(key)
+    return -1 if value is None else operator.index(value)
+
+
+def _buffer_commit_order(indexed_action):
+    # Node IDs follow insertion order. Keep the original request index
+    # as the action ID, even when a parent follows a child in the request.
+    _, action = indexed_action
+    if action["action_kind"] != "buffer_insert":
+        raise ValueError("unsupported placement buffer action")
+    ratio = action.get("segment_split_ratio")
+    if ratio is None:
+        ratio = 0.0
+    if isinstance(ratio, bool) or not isinstance(ratio, Real) or not math.isfinite(ratio):
+        raise ValueError("buffer segment split ratio must be finite")
+    return (
+        action["net_name"],
+        _segment_index(action, "segment_tree_depth"),
+        _segment_index(action, "segment_parent_node_id"),
+        _segment_index(action, "segment_child_node_id"),
+        ratio,
+    )
+
+
 def _occupied_buffer_names(names, name_prefix):
     byte_prefix = name_prefix.encode("utf-8")
     for name in names:
@@ -404,9 +432,7 @@ class EccdbPlaceIOBackend:
         return resolved
 
     def buffer_actions(self, actions):
-        ordered_actions = sorted(
-            enumerate(actions), key=lambda pair: pair[1].get("segment_tree_depth", -1)
-        )
+        ordered_actions = sorted(enumerate(actions), key=_buffer_commit_order)
         if not ordered_actions:
             return []
 
@@ -428,11 +454,9 @@ class EccdbPlaceIOBackend:
         rows = []
         occupied = cache.occupied
         arcs = cache.arcs
-        ancestry = {}
+        sink_branches = {}
         next_name = 0
         for index, action in ordered_actions:
-            if action["action_kind"] != "buffer_insert":
-                raise ValueError("unsupported placement buffer action")
             sink_pins = list(action.get("downstream_pin_names") or [action["load_pin_name"]])
             net = action["net_name"]
             master = action["buffer_master_name"]
@@ -460,12 +484,17 @@ class EccdbPlaceIOBackend:
                 next_name += 1
                 if name not in occupied and downstream not in occupied:
                     break
-            depth = action.get("segment_tree_depth", -1)
-            sinks = frozenset(sink_pins)
-            net_ancestry = ancestry.setdefault(net, [])
-            parent = next((key for level, branch, key in reversed(net_ancestry)
-                           if level < depth and sinks <= branch), "")
-            net_ancestry.append((depth, sinks, str(index)))
+            # A repeater on the same edge moves the loads again, even when
+            # the depth is unchanged. Each load must have the same upstream.
+            branches = sink_branches.setdefault(net, {})
+            parents = {branches.get(pin, "") for pin in sink_pins}
+            if len(parents) > 1:
+                raise ValueError("buffer partition spans current branches")
+            parent = next(iter(parents), "")
+            if parent and _segment_index(action, "segment_tree_depth") < 0:
+                raise ValueError("buffer load partition overlaps a prior action")
+            for pin in sink_pins:
+                branches[pin] = str(index)
             rows.append({
                 "action_id": str(index), "parent_action_id": parent,
                 "source_net": net, "instance_name": name, "net_name": downstream, "master": master,

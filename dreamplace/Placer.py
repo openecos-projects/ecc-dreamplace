@@ -50,6 +50,12 @@ top_root_dir = os.path.dirname(os.path.dirname(
 if top_root_dir not in sys.path:
     sys.path.append(top_root_dir)
 import dreamplace.configure as configure
+from dreamplace.exceptions import (
+    DreamPlaceError,
+    GpuInitFailure,
+    NumericalDivergence,
+    PlacementInfeasible,
+)
 from dreamplace.Params import Params
 from dreamplace.macroPlaceDB import MacroPlaceDB as PlaceDB
 import dreamplace.NonLinearPlace as NonLinearPlace
@@ -174,9 +180,32 @@ class PlacementEngine:
         os.environ["OMP_NUM_THREADS"] = "%d" % (self.params.num_threads)
         torch.set_num_threads(self.params.num_threads)
 
-        assert (not self.params.gpu) or configure.compile_configurations[
-            "CUDA_FOUND"
-        ] == "TRUE", "CANNOT enable GPU without CUDA compiled"
+        # Structured pre-solver GPU/CUDA initialization verification (§1.4)
+        if self.params.gpu:
+            if configure.compile_configurations.get("CUDA_FOUND") != "TRUE":
+                raise GpuInitFailure(
+                    "CANNOT enable GPU without CUDA compiled",
+                    phase="gpu_initialization",
+                    solver_started=False,
+                    facts={"cuda_compiled": False},
+                )
+            try:
+                if not torch.cuda.is_available():
+                    raise GpuInitFailure(
+                        "CUDA runtime device is unavailable for GPU placement",
+                        phase="gpu_initialization",
+                        solver_started=False,
+                        facts={"cuda_available": False},
+                    )
+            except GpuInitFailure:
+                raise
+            except Exception as exc:
+                raise GpuInitFailure(
+                    f"CUDA initialization probe failed: {exc}",
+                    phase="gpu_initialization",
+                    solver_started=False,
+                    facts={"probe_error": type(exc).__name__},
+                ) from exc
 
         self.placedb = None
         self.placer = None

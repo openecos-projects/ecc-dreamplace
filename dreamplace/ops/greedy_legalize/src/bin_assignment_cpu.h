@@ -85,6 +85,24 @@ void distributeBlanks2BinsCPU(
     int blank_bin_id_yl = bin_id_y * blank_num_bins_per_bin;
     int blank_bin_id_yh =
         std::min(blank_bin_id_yl + blank_num_bins_per_bin, blank_num_bins_y);
+    if (blank_bin_id_yl >= blank_bin_id_yh) continue;
+
+    // Each split restarts the obstacle scan. Index candidates in input order
+    // and include neighboring rows to cover rounding at row boundaries.
+    // The original overlap test below still decides which blanks to clip.
+    std::vector<std::vector<int>> row_cells(blank_bin_id_yh - blank_bin_id_yl);
+    for (int node_id : bin_fixed_cells.at(i)) {
+      const T bottom = y[node_id] - yl;
+      const T top = y[node_id] + node_size_y[node_id] - yl;
+      const int first = std::max(
+          blank_bin_id_yl, static_cast<int>(std::floor(bottom / blank_bin_size_y)) - 1);
+      const int end = std::min(
+          blank_bin_id_yh, static_cast<int>(std::ceil(top / blank_bin_size_y)) + 1);
+      for (int row = first; row < end; ++row) {
+        row_cells[row - blank_bin_id_yl].push_back(node_id);
+      }
+    }
+
     for (int blank_bin_id_y = blank_bin_id_yl; blank_bin_id_y < blank_bin_id_yh;
          ++blank_bin_id_y) {
       T bin_xl = xl + bin_id_x * bin_size_x;
@@ -105,7 +123,7 @@ void distributeBlanks2BinsCPU(
         bin_blanks.at(blank_bin_id).push_back(blank);
       }
 
-      const std::vector<int>& cells = bin_fixed_cells.at(i);
+      const auto& cells = row_cells[blank_bin_id_y - blank_bin_id_yl];
       std::vector<Blank<T> >& blanks = bin_blanks.at(blank_bin_id);
 
       for (unsigned int bi = 0; bi < blanks.size(); ++bi) {

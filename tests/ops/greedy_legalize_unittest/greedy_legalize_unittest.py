@@ -129,6 +129,30 @@ def plot(figname,
     #print(session.run(masked_grads))
 
 class GreedyLegalizeOpTest(unittest.TestCase):
+    def test_fixed_obstacles_across_row_boundaries(self):
+        # Four rows start at y=7. The first obstacle extends below the core,
+        # the second clips three rows, and the third extends above the core.
+        for dtype in (torch.float32, torch.float64):
+            with self.subTest(dtype=dtype):
+                widths = torch.tensor([2, 2, 2, 2, 4, 4, 2, 2], dtype=dtype)
+                heights = torch.tensor([2, 2, 2, 2, 4, 2.25, 4, 2], dtype=dtype)
+                pos = torch.tensor(
+                    [6, 6, 6, 6, 5, 4, 10, 1, 7, 9, 11, 13, 6, 10.875, 12, 7],
+                    dtype=dtype,
+                )
+                legalize = greedy_legalize.GreedyLegalize(
+                    widths, heights, torch.ones_like(widths),
+                    flat_region_boxes=torch.empty(0, dtype=dtype),
+                    flat_region_boxes_start=torch.tensor([0], dtype=torch.int32),
+                    node2fence_region_map=torch.full((8,), 2147483647, dtype=torch.int32),
+                    xl=0, yl=7, xh=14, yh=15, site_width=1, row_height=2,
+                    num_bins_x=1, num_bins_y=64, num_movable_nodes=4,
+                    num_terminal_NIs=0, num_filler_nodes=0,
+                )
+                expected = pos.clone()
+                expected[:4] = torch.tensor([3, 9, 8, 8], dtype=dtype)
+                torch.testing.assert_close(legalize(pos, pos), expected, rtol=0, atol=0)
+
     def test_greedyLegalizeRandom(self):
         dtype = np.float64
         xx = np.array([1.0, 0.5, 3.0]).astype(dtype)

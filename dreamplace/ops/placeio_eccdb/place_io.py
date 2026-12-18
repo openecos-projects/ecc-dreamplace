@@ -348,6 +348,10 @@ class EccdbPlaceIOBackend:
         self.sparse_timing_view = None
         self.read_tables("full_rebuild")
 
+    def create_fast_egr_session(self, config):
+        sdk = importlib.import_module(type(self.database).__module__)
+        return sdk.FastEgrSession(self.database, config_dict=config)
+
     def read_tables(self, mode):
         geometry = self.session.physical_table(fresh=self.pydb is not None)
         timing = self.session.refresh_timing(mode) if self.timing_enabled else None

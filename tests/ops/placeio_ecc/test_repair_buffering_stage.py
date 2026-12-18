@@ -518,3 +518,43 @@ def test_place_io_read_preserves_schema3_sparse_carrier_when_metadata_falls_back
     ]
     assert raw_db.sparse_timing_view == "rebuilt_sparse_v3"
     assert raw_db.pydb.timing_schema_version == 3
+
+
+def test_eccdb_repair_commits_and_rebuilds_from_the_native_session(monkeypatch):
+    from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
+    from dreamplace.ops.placeio_eccdb import EccdbPlaceIOBackend
+
+    placedb = _Placedb()
+    _install_common(monkeypatch)
+    raw = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    placedb.rawdb = raw
+    raw.timing_enabled = True
+    raw.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
+    raw.refresh_generation = 0
+    calls = []
+
+    def commit(actions, digest):
+        calls.append(actions)
+        return dict(status="accepted", accepted_count=1, failed_count=0, rejected_count=0)
+
+    raw.pydb = SimpleNamespace(timing_schema_version=3, apply_buffer_actions=commit)
+    placedb.pydb = raw.pydb
+    refreshed = SimpleNamespace(timing_schema_version=3, timing_refresh_mode="full_rebuild")
+
+    def read_tables(mode):
+        calls.append(mode)
+        raw.pydb = refreshed
+        return refreshed
+
+    raw.read_tables = read_tables
+    monkeypatch.setattr(
+        "dreamplace.ops.rebuffer.repair_design.plan_repair_design_from_pydb",
+        lambda *args, **kwargs: dict(status="ok", actions=[_ACTION], inserted_count=1),
+    )
+    result = repair_buffering.run_repair_buffering_stage(placedb, mode="repair_design")
+
+    assert result["status"] == "ok"
+    assert calls == [[_ACTION], "full_rebuild"]
+    assert placedb.rebuild_calls == [(refreshed, "all")]
+    assert placedb.backend_caps == raw.backend_caps.to_dict()
+    assert raw.refresh_generation == 1

@@ -134,11 +134,18 @@ def _write_stage_artifact(stage, artifact_dir):
     )
 
 
-def _rebuild_placement(placedb, raw_db):
+def _place_io(raw_db):
     from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+    from dreamplace.ops.placeio_eccdb import place_io as eccdb
 
+    if isinstance(raw_db, eccdb.EccdbPlaceIOBackend):
+        return eccdb.PlaceIOFunction
+    return PlaceIOFunction
+
+
+def _rebuild_placement(placedb, raw_db):
     rebuild = placedb.rebuild_from_pydb(raw_db.pydb, rebuild_mode="all")
-    placedb.backend_caps = PlaceIOFunction.backend_caps(raw_db)
+    placedb.backend_caps = _place_io(raw_db).backend_caps(raw_db)
     return dict(rebuild)
 
 
@@ -230,7 +237,7 @@ def _run_repair_design(
     )
     if size_only_inplace:
         placedb.pydb = raw_db.pydb
-        placedb.backend_caps = PlaceIOFunction.backend_caps(raw_db)
+        placedb.backend_caps = _place_io(raw_db).backend_caps(raw_db)
         summary["rebuild"] = {"status": "skipped_inplace_sizing"}
     elif not defer_rebuild:
         with measure_phase(profile, "placedb_rebuild_ms"):
@@ -440,11 +447,10 @@ def run_repair_buffering_stage(
         elif (
             mode == "repair_design_then_timing" and artifact_dir is not None and profile is not None
         ):
-            from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
-
+            raw_db = _rawdb(placedb)
             path = artifact_dir / "repair_design_committed.def"
             with profile.measure("design_boundary_export_ms"):
-                PlaceIOFunction.write_def(_rawdb(placedb), str(path))
+                _place_io(raw_db).write_def(raw_db, str(path))
             summary["design_committed_def"] = str(path)
     if summary["status"] == "ok" and mode in {"repair_timing", "repair_design_then_timing"}:
         try:

@@ -462,10 +462,15 @@ def apply_inplace_carrier_sizing(raw_db, resizes, *, profile=None):
 
 
 def refresh_python_timing_carrier(raw_db, *, profile=None):
-    """Read committed IDB connectivity and rebuild graph metadata in C++."""
+    """Refresh committed topology through the backend that owns it."""
+    from dreamplace.ops.placeio_eccdb import place_io as eccdb
 
     from .place_io import PlaceIOFunction
     from .repair_profile import measure_phase
+
+    if isinstance(raw_db, eccdb.EccdbPlaceIOBackend):
+        with measure_phase(profile, "timing_carrier_rebuild_ms"):
+            return eccdb.PlaceIOFunction.refresh(raw_db)
 
     old_pydb = raw_db.pydb
     options = getattr(raw_db, "export_options", PyDbExportOptions())

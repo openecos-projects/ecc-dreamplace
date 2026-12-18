@@ -626,7 +626,7 @@ class PlaceIOFunction:
 
     @staticmethod
     def apply(raw_db, x, y):
-        count = raw_db.session.apply_placement(x, y)
+        count = raw_db.session.apply_placement(x, y, "global")
         if count and raw_db.timing_enabled:
             # Mid-placement repair retains the columnar table across this call.
             # Refresh its immutable positions and oriented pin offsets from ECCDB.

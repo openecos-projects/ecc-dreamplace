@@ -84,3 +84,23 @@ def test_fence_regions_use_current_pass_and_respect_flag(placement, enabled):
             pos = torch.tensor([10. + offset, 80. + offset, 1., 1.])
             torch.testing.assert_close(op(pos), pos)
     assert abacus.call_count == 4 * enabled
+
+
+def test_fence_abacus_cannot_corrupt_greedy_fallback(placement):
+    place, db, data = placement
+    db.regions = [[0, 0, 60, 32]]
+
+    def region_ops(*args):
+        def greedy(pos):
+            return pos.clone(), pos, pos
+
+        def abacus(pos, initial, current):
+            pos[0] = -1
+            return pos
+
+        return greedy, abacus
+
+    place.build_fence_region_legalization = region_ops
+    op, _ = place.build_multi_fence_region_legalization(place.params, db, data, "cpu")
+    pos = torch.tensor([10., 80., 1., 1.])
+    torch.testing.assert_close(op(pos), pos)

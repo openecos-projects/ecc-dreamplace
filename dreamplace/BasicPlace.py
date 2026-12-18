@@ -2216,7 +2216,9 @@ class BasicPlace(nn.Module):
             if not use_abacus:
                 return pos
 
-            refined = pos.clone()
+            # Region writeback is in-place. Preserve the legal Greedy result
+            # for both tensor placement and NumPy replay.
+            refined = pos.clone() if torch.is_tensor(pos) else pos.copy()
             for abacus, pos_ml, pos_gl in refinements:
                 refined = abacus(refined, pos_ml, pos_gl)
             if not self.op_collections.legality_check_op(refined):

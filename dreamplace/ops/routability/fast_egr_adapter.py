@@ -60,7 +60,7 @@ def validate_fast_egr_params(params):
     )
     if fast_egr_active and as_bool(getattr(params, "macro_only", 0), False):
         logging.warning(
-            "FastEGR uses static IDB macro obstacles; "
+            "FastEGR uses static macro obstacles; "
             "macro_only=1 moves macros without refreshing static supply."
         )
 
@@ -79,8 +79,9 @@ def invalidate_fast_egr_state(placedb):
 
 def _ensure_ecc_engine(params):
     engine = str(getattr(params, "place_io_engine", "ecc") or "ecc").strip().lower()
-    if engine != "ecc":
-        raise RuntimeError(f"FastEGR requires place_io_engine='ecc', got {engine!r}")
+    if engine not in ("ecc", "eccdb"):
+        raise RuntimeError(f"FastEGR requires an ECC placement backend, got {engine!r}")
+    return engine
 
 
 def _coordinate_transform(params):
@@ -107,10 +108,9 @@ def _load_ecc_py():
 
 
 def _get_session(params, placedb, grid, *, bbox, inflation=False):
-    _ensure_ecc_engine(params)
+    engine = _ensure_ecc_engine(params)
     config = dict(
         uniform_mode=True,
-        build_netlist_from_idb=False,
         bottom_routing_layer=str(
             getattr(params, "fast_egr_bottom_routing_layer", "")
             or getattr(params, "gpugr_bottom_routing_layer", "")
@@ -141,9 +141,12 @@ def _get_session(params, placedb, grid, *, bbox, inflation=False):
     if previous_key == key and previous_grid == grid:
         return getattr(placedb, slot), previous_grid
 
-    session = _load_ecc_py().FastEgrSession(
-        config_dict=dict(config, nx=grid[0], ny=grid[1])
-    )
+    options = dict(config, nx=grid[0], ny=grid[1])
+    if engine == "eccdb":
+        session = placedb.rawdb.create_fast_egr_session(options)
+    else:
+        options["build_netlist_from_idb"] = False
+        session = _load_ecc_py().FastEgrSession(config_dict=options)
     if not inflation:
         placedb.__dict__.pop("_fast_egr_node_size_sig", None)
         placedb.__dict__.pop("_fast_egr_last_pos", None)

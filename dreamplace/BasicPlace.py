@@ -369,7 +369,10 @@ class PlaceDataCollection(object):
 
             self.target_density = torch.empty(
                 1, dtype=self.pos[0].dtype, device=device)
-            self.target_density.data.fill_(params.target_density)
+            effective_density = getattr(
+                placedb, "effective_target_density", params.target_density
+            )
+            self.target_density.data.fill_(effective_density)
             self.inflation_state = None
             if params.routability_opt_flag:
                 self.original_target_density = self.target_density.clone()

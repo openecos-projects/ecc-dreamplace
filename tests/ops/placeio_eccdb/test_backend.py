@@ -193,6 +193,26 @@ def test_write_def_gzip_fallback_replaces_destination(
     assert list(tmp_path.iterdir()) == [path]
 
 
+@pytest.mark.parametrize("with_sta", [False, True, "0", "1"])
+@pytest.mark.parametrize("repair", [0, 1])
+@pytest.mark.parametrize("midplace", ["off", "on"])
+def test_node_pin_order_follows_timing_carrier(monkeypatch, with_sta, repair, midplace):
+    session = Mock()
+    session.refresh_timing.return_value = SimpleNamespace(timing_parasitics_initialization="none")
+    factory = Mock(return_value=session)
+    monkeypatch.setattr(sys.modules[__name__], "PlaceSession", factory, raising=False)
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.timing_schema.validate_timing_schema", lambda table: None)
+    params = SimpleNamespace(
+        with_sta=with_sta,
+        repair_buffering_enable=repair,
+        repair_buffering_midplace_enable=midplace,
+    )
+    EccdbPlaceIOBackend(Database(), params)
+    assert factory.call_args.args[1]["node_pins_in_connectivity_order"] is (
+        with_sta in (True, "1") and (repair == 1 or midplace == "on")
+    )
+
+
 def test_repair_library_source_survives_timing_refresh(monkeypatch):
     geometry = SimpleNamespace(node_names=[], pin_names=[], net_names=[])
     session = Mock(physical_table=Mock(return_value=geometry))

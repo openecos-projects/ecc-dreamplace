@@ -59,6 +59,7 @@ DESIGN replay ;
 UNITS DISTANCE MICRONS 1000 ;
 DIEAREA ( 0 0 ) ( 20000 20000 ) ;
 ROW row core 0 0 N DO 20 BY 1 STEP 1000 0 ;
+ROW next core 0 2000 FS DO 20 BY 1 STEP 1000 0 ;
 COMPONENTS 1 ;
 - u1 BUF_X1 + PLACED ( 1000 0 ) N ;
 END COMPONENTS
@@ -122,3 +123,9 @@ END DESIGN
     assert sample.call_args.args[3] == "native_writeback"
     assert sample.call_args.kwargs == {"committed": True}
     assert backend.refresh_generation == 1
+
+    # The early router consumes the committed DEF before row legalization.
+    PlaceIOFunction.apply(backend, [4000.75], [500.75])
+    snapshot = tmp_path / "continuous.def"
+    database.write_def(str(snapshot))
+    assert "+ PLACED ( 4000 500 ) FS" in snapshot.read_text(encoding="utf-8")

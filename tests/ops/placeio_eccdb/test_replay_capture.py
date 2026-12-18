@@ -98,7 +98,13 @@ END DESIGN
     sample = Mock()
     monkeypatch.setattr(params._replay_capture, "sample", sample)
 
+    # The repair planner holds this reference while the native session moves cells.
+    repair_table = backend.pydb
+    original_x = repair_table.node_x
     MacroPlaceDB.apply(placedb, params, [3000], [0])
+
+    assert repair_table.node_x[0] == 3000
+    assert original_x[0] == 1000
 
     backend.read_tables.assert_called_once_with("incremental_sizing")
     sample.assert_not_called()

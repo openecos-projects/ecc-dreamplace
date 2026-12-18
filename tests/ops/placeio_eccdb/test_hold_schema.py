@@ -127,6 +127,7 @@ def hold_backend(pydb, columnar_timing):
     geometry = SimpleNamespace(node_names=[], pin_names=pydb.pin_names, net_names=[])
     backend = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
     backend.pydb = None
+    backend.repair_library_source = None
     backend.timing_enabled = backend.hold_enabled = True
     backend.session = SimpleNamespace(
         physical_table=lambda *, fresh: geometry,

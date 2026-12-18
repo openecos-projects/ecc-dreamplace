@@ -145,6 +145,32 @@ class ColumnarPlaceTable:
         return {name: i for i, name in enumerate(self.geometry.net_names)}
 
     @cached_property
+    def rebuffer_clock_boundaries(self):
+        """Keep clock drivers out of data-buffer traversal without changing STA arcs."""
+        if self.timing is None or not self.clock_net_names:
+            return ()
+        clocks = set(self.clock_net_names)
+        # Clock nets have no data driver in the timing view. The physical CSR
+        # stores the driver first, but can fall back to the first sink on an
+        # undriven net. Require a matching cell-arc output before trusting it.
+        excluded = np.flatnonzero(self.net2driver_pin_map == -1)
+        outputs = []
+        for net in excluded:
+            if self.net_names[net] not in clocks:
+                continue
+            start, end = self.flat_net2pin_start_map[net : net + 2]
+            if end > start:
+                outputs.append(self.flat_net2pin_map[start])
+        if not outputs:
+            return ()
+        arcs = np.asarray(self.flat_inst_arcs_by_level).reshape(-1, 8)
+        is_output = np.zeros(len(self.pin2node_map), dtype=bool)
+        is_output[arcs[:, 1]] = True
+        nodes = self.pin2node_map[outputs][is_output[outputs]]
+        starts = self.flat_node2pin_start_map
+        return nodes[starts[nodes + 1] - starts[nodes] == 2]
+
+    @cached_property
     def node2pin_map(self):
         rows = self._csr_rows(self.flat_node2pin_map, self.flat_node2pin_start_map)
         rows.setflags(write=False)
@@ -265,12 +291,19 @@ class EccdbPlaceIOBackend:
         lib = inputs.get("lib")
         if isinstance(lib, (str, Path)):
             lib = [lib]
+        self.repair_library_source = None
+        if timing and lib:
+            from dreamplace.ops.placeio_ecc.library_metadata import RepairLibrarySource
+
+            lefs = inputs.get("lef_paths") or inputs.get("lef") or getattr(params, "lef_input", ())
+            self.repair_library_source = RepairLibrarySource(lib, lefs)
         self.session = PlaceSession(database, {
             **asdict(export),
             "with_routability": routability,
             "grid_x": grid_x,
             "grid_y": grid_y,
             "threads": int(inputs.get("thread_number") or 1),
+            "signal_rc_layer": str(getattr(params, "gpugr_bottom_routing_layer", "") or ""),
             "liberty_paths": [str(path) for path in lib] if lib is not None else [],
             "hierarchy_verilog": hierarchy_verilog,
             "sdc_path": str(inputs.get("sdc") or ""),
@@ -306,6 +339,7 @@ class EccdbPlaceIOBackend:
         if timing is not None:
             from dreamplace.ops.placeio_eccdb.timing_schema import validate_timing_schema
 
+            table.repair_library_source = self.repair_library_source
             self.sparse_timing_view = validate_timing_schema(table)
             if self.hold_enabled:
                 from dreamplace.ops.placeio_eccdb.hold_schema import read_hold_timing_schema
@@ -592,7 +626,12 @@ class PlaceIOFunction:
 
     @staticmethod
     def apply(raw_db, x, y):
-        return raw_db.session.apply_placement(x, y)
+        count = raw_db.session.apply_placement(x, y)
+        if count and raw_db.timing_enabled:
+            # Mid-placement repair retains the columnar table across this call.
+            # Refresh its immutable positions and oriented pin offsets from ECCDB.
+            raw_db.pydb.geometry = raw_db.session.physical_table()
+        return count
 
     @staticmethod
     def refresh(raw_db, *, refresh_mode="full_rebuild", rebuild_mode="full_rebuild"):

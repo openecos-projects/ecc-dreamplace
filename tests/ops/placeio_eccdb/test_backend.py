@@ -193,6 +193,26 @@ def test_write_def_gzip_fallback_replaces_destination(
     assert list(tmp_path.iterdir()) == [path]
 
 
+def test_repair_library_source_survives_timing_refresh(monkeypatch):
+    geometry = SimpleNamespace(node_names=[], pin_names=[], net_names=[])
+    session = Mock(physical_table=Mock(return_value=geometry))
+    session.refresh_timing.side_effect = lambda mode: SimpleNamespace(timing_parasitics_initialization="none")
+    factory = Mock(return_value=session)
+    monkeypatch.setattr(sys.modules[__name__], "PlaceSession", factory, raising=False)
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.timing_schema.validate_timing_schema", lambda table: None)
+    params = SimpleNamespace(
+        with_sta=True,
+        design_inputs={"lib": Path("slow.lib")},
+        lef_input=["tech.lef", "cells.lef"],
+        gpugr_bottom_routing_layer="M3",
+    )
+    backend = EccdbPlaceIOBackend(Database(), params)
+    source = backend.pydb.repair_library_source
+    assert (source.liberties, source.lefs) == (("slow.lib",), ("tech.lef", "cells.lef"))
+    assert factory.call_args.args[1]["signal_rc_layer"] == "M3"
+    assert backend.read_tables("incremental_sizing").repair_library_source is source
+
+
 @pytest.mark.parametrize(
     "inputs, expected_libs, expected_hierarchy",
     [

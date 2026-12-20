@@ -40,7 +40,7 @@ def _text(value):
 
 def _dimension(value):
     dims = _ints(value)
-    if len(dims) < 2:
+    if len(dims) != 2:
         return None
     rows, cols = int(dims[0]), int(dims[1])
     if rows <= 0 or cols <= 0:
@@ -48,15 +48,43 @@ def _dimension(value):
     return rows, cols
 
 
-def _valid_table(values, trans_axis, cap_axis, dim, expected):
-    if dim is None:
-        return None
-    rows, cols = dim
-    if rows * cols != expected:
-        return None
-    if len(values) != expected or len(trans_axis) != rows or len(cap_axis) != cols:
-        return None
-    return values
+class _LutColumns:
+    """Read ragged PyPlaceDB rows or dense ECCDB rows with explicit validity."""
+
+    def __init__(self, pydb, kind, arc_count):
+        prefix = kind + "_flat_luts_"
+        self.dims = _list(getattr(pydb, prefix + "dim", None))
+        self.values = _list(getattr(pydb, prefix + "values", None))
+        self.trans = _list(getattr(pydb, prefix + "trans_table", None))
+        self.caps = _list(getattr(pydb, prefix + "cap_table", None))
+        counts = (len(self.dims), len(self.values), len(self.trans), len(self.caps))
+        if any(count != arc_count for count in counts):
+            raise ValueError(f"{kind} lookup columns do not match arc count")
+        self.complete = getattr(pydb, prefix + "complete_2d", None)
+        if self.complete is not None:
+            flags = np.asarray(self.complete)
+            if (
+                flags.shape != (arc_count,)
+                or (flags.size and flags.dtype.kind not in "biu")
+                or np.any((flags != 0) & (flags != 1))
+            ):
+                raise ValueError(f"invalid {kind} lookup completeness flags")
+            self.complete = flags
+
+    def read(self, index):
+        if self.complete is not None and not self.complete[index]:
+            return None
+        dim = _dimension(self.dims[index])
+        if dim is None:
+            return None
+        rows, cols = dim
+        values, trans, caps = self.values[index], self.trans[index], self.caps[index]
+        if self.complete is not None:
+            values, trans, caps = values[: rows * cols], trans[:rows], caps[:cols]
+        values, trans, caps = _floats(values), _floats(trans), _floats(caps)
+        if len(values) != rows * cols or len(trans) != rows or len(caps) != cols:
+            return None
+        return dim, values, trans, caps
 
 
 def build_liberty_view_from_pydb(pydb, *, dbu=None):
@@ -100,19 +128,13 @@ def build_liberty_view_from_pydb(pydb, *, dbu=None):
         pin_cap_limit = _floats(getattr(pydb, "flat_lib_pin_cap_limit", ()))
         pin_slew_limit = _floats(getattr(pydb, "flat_lib_pin_slew_limit", ()))
         libarc_info = _list(getattr(pydb, "flat_libarc_info", None))
-        f_delay_values = _list(getattr(pydb, "f_delay_flat_luts_values", None))
-        r_delay_values = _list(getattr(pydb, "r_delay_flat_luts_values", None))
-        f_trans_values = _list(getattr(pydb, "f_trans_flat_luts_values", None))
-        r_trans_values = _list(getattr(pydb, "r_trans_flat_luts_values", None))
-        f_delay_dim = _list(getattr(pydb, "f_delay_flat_luts_dim", None))
-        f_delay_trans = _list(getattr(pydb, "f_delay_flat_luts_trans_table", None))
-        r_delay_trans = _list(getattr(pydb, "r_delay_flat_luts_trans_table", None))
-        f_trans_trans = _list(getattr(pydb, "f_trans_flat_luts_trans_table", None))
-        r_trans_trans = _list(getattr(pydb, "r_trans_flat_luts_trans_table", None))
-        f_delay_cap = _list(getattr(pydb, "f_delay_flat_luts_cap_table", None))
-        r_delay_cap = _list(getattr(pydb, "r_delay_flat_luts_cap_table", None))
-        f_trans_cap = _list(getattr(pydb, "f_trans_flat_luts_cap_table", None))
-        r_trans_cap = _list(getattr(pydb, "r_trans_flat_luts_cap_table", None))
+        luts = [
+            _LutColumns(pydb, kind, len(libarc_info))
+            for kind in ("f_delay", "r_delay", "f_trans", "r_trans")
+        ]
+        padded = [lut.complete is not None for lut in luts]
+        if any(padded) and not all(padded):
+            raise ValueError("incomplete lookup table validity metadata")
     except (TypeError, ValueError) as exc:
         return {
             "artifact": ARTIFACT,
@@ -231,47 +253,13 @@ def build_liberty_view_from_pydb(pydb, *, dbu=None):
             ]
             cell_output_cap[cell_id] = max(output_caps, default=0.0)
         for arc_id in range(begin, min(end, len(libarc_info))):
-            if arc_id >= len(f_delay_values) or arc_id >= len(r_delay_values):
+            tables = [lut.read(arc_id) for lut in luts]
+            if any(table is None for table in tables):
                 continue
-            if arc_id >= len(f_trans_values) or arc_id >= len(r_trans_values):
+            # The planner stores a single grid for all four delay/slew tables.
+            dim, _, trans_axis, cap_axis = tables[0]
+            if any(table[0] != dim for table in tables[1:]):
                 continue
-            dim = _dimension(f_delay_dim[arc_id] if arc_id < len(f_delay_dim) else None)
-            if dim is None:
-                continue
-            rows, cols = dim
-            expected = rows * cols
-            f_delay = _valid_table(
-                _floats(f_delay_values[arc_id]),
-                _floats(f_delay_trans[arc_id]) if arc_id < len(f_delay_trans) else [],
-                _floats(f_delay_cap[arc_id]) if arc_id < len(f_delay_cap) else [],
-                dim,
-                expected,
-            )
-            r_delay = _valid_table(
-                _floats(r_delay_values[arc_id]),
-                _floats(r_delay_trans[arc_id]) if arc_id < len(r_delay_trans) else [],
-                _floats(r_delay_cap[arc_id]) if arc_id < len(r_delay_cap) else [],
-                dim,
-                expected,
-            )
-            f_trans = _valid_table(
-                _floats(f_trans_values[arc_id]),
-                _floats(f_trans_trans[arc_id]) if arc_id < len(f_trans_trans) else [],
-                _floats(f_trans_cap[arc_id]) if arc_id < len(f_trans_cap) else [],
-                dim,
-                expected,
-            )
-            r_trans = _valid_table(
-                _floats(r_trans_values[arc_id]),
-                _floats(r_trans_trans[arc_id]) if arc_id < len(r_trans_trans) else [],
-                _floats(r_trans_cap[arc_id]) if arc_id < len(r_trans_cap) else [],
-                dim,
-                expected,
-            )
-            if f_delay is None or r_delay is None or f_trans is None or r_trans is None:
-                continue
-            trans_axis = _floats(f_delay_trans[arc_id])
-            cap_axis = _floats(f_delay_cap[arc_id])
             arc_cell_id.append(cell_id)
             arc_local_id.append(int(libarc_info[arc_id][3]))
             arc_source.append(str(libarc_info[arc_id][0]))
@@ -283,10 +271,8 @@ def build_liberty_view_from_pydb(pydb, *, dbu=None):
             arc_trans_start.append(len(arc_trans_axis))
             arc_cap_axis.extend(cap_axis)
             arc_cap_start.append(len(arc_cap_axis))
-            arc_values.extend(f_delay)
-            arc_values.extend(r_delay)
-            arc_values.extend(f_trans)
-            arc_values.extend(r_trans)
+            for _, values, _, _ in tables:
+                arc_values.extend(values)
             arc_value_start.append(len(arc_values))
         cell_arc_start[cell_id + 1] = len(arc_cell_id)
 

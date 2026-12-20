@@ -394,6 +394,15 @@ class EccdbPlaceIOBackend:
             **asdict(export),
             "with_routability": routability,
             "rebuild_timing_carrier": rebuild_timing_graph,
+            # A subsequent GR pass consumes DEF endpoint order, even when
+            # the current sizing pass preserves native node-to-pin ordering.
+            "publish_pin_order": (
+                timing
+                and not hold
+                and not spef_path
+                and (rebuild_timing_graph or getattr(params, "timing_rc_mode", None) == "gr")
+            ),
+            "ideal_clock_model_only": self._remap_setup,
             "grid_x": grid_x,
             "grid_y": grid_y,
             "threads": int(inputs.get("thread_number") or 1),
@@ -438,7 +447,11 @@ class EccdbPlaceIOBackend:
             from dreamplace.ops.placeio_eccdb.timing_schema import validate_timing_schema
 
             table.repair_library_source = self.repair_library_source
-            remap = self._remap_setup and not getattr(timing, "has_propagated_clock", True)
+            remap = (
+                self._remap_setup
+                and timing.timing_preparation_mode == "model_only"
+                and not timing.has_propagated_clock
+            )
             if not remap:
                 self._setup_reference = None
             elif self._setup_reference is not None:

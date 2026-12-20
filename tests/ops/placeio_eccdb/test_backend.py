@@ -198,7 +198,9 @@ def test_write_def_gzip_fallback_replaces_destination(
 @pytest.mark.parametrize("midplace", ["off", "on"])
 def test_node_pin_order_follows_timing_carrier(monkeypatch, with_sta, repair, midplace):
     session = Mock()
-    session.refresh_timing.return_value = SimpleNamespace(timing_parasitics_initialization="none")
+    session.refresh_timing.return_value = SimpleNamespace(
+        timing_parasitics_initialization="none", timing_preparation_mode="complete"
+    )
     factory = Mock(return_value=session)
     monkeypatch.setattr(sys.modules[__name__], "PlaceSession", factory, raising=False)
     monkeypatch.setattr("dreamplace.ops.placeio_eccdb.timing_schema.validate_timing_schema", lambda table: None)
@@ -510,7 +512,7 @@ def test_libarc_rows_support_indexing_and_row_slices():
     ],
 )
 def test_setup_remap_uses_resolved_clock_mode(monkeypatch, inputs, hold, eligible):
-    timing = SimpleNamespace(has_propagated_clock=0, timing_parasitics_initialization="none")
+    timing = SimpleNamespace(has_propagated_clock=0, timing_parasitics_initialization="none", timing_preparation_mode="model_only")
     session = Mock()
     session.refresh_timing.return_value = timing
     factory = Mock(return_value=session)
@@ -524,10 +526,49 @@ def test_setup_remap_uses_resolved_clock_mode(monkeypatch, inputs, hold, eligibl
     )
     backend = EccdbPlaceIOBackend(Database(), params)
     assert factory.call_args.args[1]["timing_model_only"] is False
+    assert factory.call_args.args[1]["ideal_clock_model_only"] is eligible
     assert capture.called == eligible
     backend.read_tables("incremental_sizing")
     assert capture.return_value.remap.call_count == int(eligible)
+    timing.timing_preparation_mode = "complete"
+    backend.read_tables("full_rebuild")
+    assert backend._setup_reference is None
+    assert capture.return_value.remap.call_count == int(eligible)
+    timing.timing_preparation_mode = "model_only"
     timing.has_propagated_clock = 1
     backend.read_tables("full_rebuild")
     assert backend._setup_reference is None
     assert capture.return_value.remap.call_count == int(eligible)
+
+
+@pytest.mark.parametrize(
+    "sta, repair, rc, hold, spef, publish",
+    [
+        (True, True, "placement", False, "", True),
+        (True, False, "gr", False, "", True),
+        (True, False, "placement", False, "", False),
+        (False, True, "gr", False, "", False),
+        (True, True, "gr", True, "", False),
+        (True, True, "gr", False, "routed.spef", False),
+    ],
+)
+def test_publish_pin_order_is_independent_of_timing_carrier(monkeypatch, sta, repair, rc, hold, spef, publish):
+    session = Mock()
+    session.refresh_timing.return_value = SimpleNamespace(
+        timing_parasitics_initialization="none", timing_preparation_mode="complete"
+    )
+    factory = Mock(return_value=session)
+    monkeypatch.setattr(sys.modules[__name__], "PlaceSession", factory, raising=False)
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.timing_schema.validate_timing_schema", lambda table: None)
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.hold_schema.read_hold_timing_schema", lambda table: None)
+    params = SimpleNamespace(
+        with_sta=sta,
+        timing_hold_enabled=hold,
+        timing_rc_mode=rc,
+        repair_buffering_enable=repair,
+        design_inputs={"spef": spef},
+    )
+    EccdbPlaceIOBackend(Database(), params)
+    options = factory.call_args.args[1]
+    assert options["publish_pin_order"] is publish
+    assert options["rebuild_timing_carrier"] is (sta and repair)

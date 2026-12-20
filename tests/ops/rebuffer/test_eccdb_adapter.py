@@ -100,3 +100,27 @@ def test_repair_recovers_only_verified_and_protected_clock_drivers(protect_clock
     np.testing.assert_array_equal(view["net2driver_pin_map"], expected)
     np.testing.assert_array_equal(table.net2driver_pin_map, [-1] * 5)
     assert result is payload
+
+
+@pytest.mark.parametrize("field", ["clock_pins", "start_points"])
+@pytest.mark.parametrize("invalid", [-1, 2])
+def test_repair_rejects_out_of_range_clock_indices(field, invalid):
+    geometry = SimpleNamespace(
+        net_names=["clk"],
+        flat_net2pin_map=np.array([1, 0]),
+        flat_net2pin_start_map=np.array([0, 2]),
+        pin2net_map=np.array([0, 0]),
+        pin2node_map=np.arange(2),
+    )
+    timing = SimpleNamespace(
+        clock_net_names=["clk"],
+        start_points=np.array([invalid if field == "start_points" else 1]),
+        net2driver_pin_map=np.array([-1]),
+        flat_inst_arcs_by_level=[],
+    )
+    table = ColumnarPlaceTable(geometry, timing, None)
+    design = {"net2driver_pin_map": timing.net2driver_pin_map}
+    payload = {"clock_pins": np.array([invalid if field == "clock_pins" else 0])}
+    with pytest.raises(ValueError, match=field):
+        table.repair_design_inputs(design, payload, repair_net_tree=True)
+    np.testing.assert_array_equal(table.net2driver_pin_map, [-1])

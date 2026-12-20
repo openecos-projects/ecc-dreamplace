@@ -4,10 +4,18 @@
 import numpy as np
 
 
+def _pin_ids(values, count, field):
+    """Reject sentinels before NumPy can reinterpret them as valid pin IDs."""
+    pins = np.asarray(values, dtype=np.intp)
+    if np.any(pins < 0) or np.any(pins >= count):
+        raise ValueError(f"{field} contains an out-of-range pin ID")
+    return pins
+
+
 def physical_clock_drivers(table):
     """Recover filtered clock sources, excluding the CSR fallback on undriven nets."""
     empty = np.empty(0, dtype=np.int32)
-    if table.timing is None or not table.clock_net_names:
+    if table.timing is None or len(table.clock_net_names) == 0:
         return empty, empty
     clocks = set(table.clock_net_names)
     excluded = np.flatnonzero(table.net2driver_pin_map == -1)
@@ -19,17 +27,21 @@ def physical_clock_drivers(table):
     if not len(nets):
         return empty, empty
     pins = table.flat_net2pin_map[starts[nets]]
-    arcs = np.asarray(table.flat_inst_arcs_by_level).reshape(-1, 8)
+    arcs = np.asarray(table.flat_inst_arcs_by_level, dtype=np.int32).reshape(-1, 8)
     outputs = np.zeros(len(table.pin2node_map), dtype=bool)
+    # Clock launch arcs use clock indices only in the source column.
     outputs[arcs[:, 1]] = True
-    outputs[np.asarray(getattr(table, "start_points", ()), dtype=np.intp)] = True
+    launch_pins = _pin_ids(
+        getattr(table, "start_points", ()), len(outputs), "start_points"
+    )
+    outputs[launch_pins] = True
     valid = outputs[pins]
     return nets[valid], pins[valid]
 
 
 def _cell_depths(table):
     """Count cell hops in the existing STA schedule. Wires add no cell depth."""
-    arcs = np.asarray(table.flat_inst_arcs_by_level).reshape(-1, 8)
+    arcs = np.asarray(table.flat_inst_arcs_by_level, dtype=np.int32).reshape(-1, 8)
     starts = table.flat_inst_arcs_by_level_start
     # Level zero holds clock launch arcs indexed in the clock-pin namespace.
     # Reserve a zero-depth slot for inputs with no incoming data driver (-1).
@@ -54,7 +66,10 @@ def repair_inputs(table, design, timing, repair_net_tree):
         # clock-pin check. Clock arcs stay absent from data propagation.
         nets, pins = table._clock_drivers
         if len(nets):
-            protected = np.isin(nets, table.pin2net_map[timing["clock_pins"]])
+            clock_pins = _pin_ids(
+                timing["clock_pins"], len(table.pin2net_map), "clock_pins"
+            )
+            protected = np.isin(nets, table.pin2net_map[clock_pins])
             drivers = design["net2driver_pin_map"].copy()
             drivers[nets[protected]] = pins[protected]
             design = dict(design, net2driver_pin_map=drivers)

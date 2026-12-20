@@ -255,7 +255,12 @@ def plan_repair_design_from_pydb(pydb, timing_model=None, *, config=None):
     prepare = getattr(pydb, "repair_design_inputs", None)
     if prepare is not None:
         design, timing = prepare(
-            design, timing, repair_net_tree=merged_config["repair_net_tree"]
+            design,
+            timing,
+            repair_net_tree=(
+                merged_config["repair_net_tree"]
+                or merged_config["repair_design_max_wire_length_um"] > 0.0
+            ),
         )
     result = dict(
         rebuffer_cpp.plan_repair_design(

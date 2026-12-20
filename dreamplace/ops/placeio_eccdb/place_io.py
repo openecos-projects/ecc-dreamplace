@@ -157,30 +157,23 @@ class ColumnarPlaceTable:
         return {name: i for i, name in enumerate(self.geometry.net_names)}
 
     @cached_property
+    def _clock_drivers(self):
+        from .repair import physical_clock_drivers
+
+        return physical_clock_drivers(self)
+
+    @cached_property
     def rebuffer_clock_boundaries(self):
-        """Keep clock drivers out of data-buffer traversal without changing STA arcs."""
-        if self.timing is None or not self.clock_net_names:
-            return ()
-        clocks = set(self.clock_net_names)
-        # Clock nets have no data driver in the timing view. The physical CSR
-        # stores the driver first, but can fall back to the first sink on an
-        # undriven net. Require a matching cell-arc output before trusting it.
-        excluded = np.flatnonzero(self.net2driver_pin_map == -1)
-        outputs = []
-        for net in excluded:
-            if self.net_names[net] not in clocks:
-                continue
-            start, end = self.flat_net2pin_start_map[net : net + 2]
-            if end > start:
-                outputs.append(self.flat_net2pin_map[start])
-        if not outputs:
-            return ()
-        arcs = np.asarray(self.flat_inst_arcs_by_level).reshape(-1, 8)
-        is_output = np.zeros(len(self.pin2node_map), dtype=bool)
-        is_output[arcs[:, 1]] = True
-        nodes = self.pin2node_map[outputs][is_output[outputs]]
+        """Do not traverse a clock-driving buffer as a data repeater."""
+        _, outputs = self._clock_drivers
+        nodes = self.pin2node_map[outputs]
         starts = self.flat_node2pin_start_map
         return nodes[starts[nodes + 1] - starts[nodes] == 2]
+
+    def repair_design_inputs(self, design, timing, *, repair_net_tree):
+        from .repair import repair_inputs
+
+        return repair_inputs(self, design, timing, repair_net_tree)
 
     @cached_property
     def node2pin_map(self):

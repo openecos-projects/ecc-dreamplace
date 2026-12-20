@@ -47,3 +47,56 @@ def test_clock_boundary_uses_physical_driver_and_preserves_filtered_timing(
     np.testing.assert_array_equal(flags, [False, expected, False, False])
     np.testing.assert_array_equal(table.net2driver_pin_map, [0, driver])
     np.testing.assert_array_equal(table.flat_net2pin_map, [0, 1, 2, 3, 4])
+
+
+def test_repair_counts_cell_hops_across_sparse_sta_levels_and_reconvergence():
+    # Clock launch to pin 0, input 1 -> 2, then 3 -> 5 and 4 -> 5.
+    # Pin 4 is disconnected and must not read the driver of the last net.
+    geometry = SimpleNamespace(
+        pin2node_map=np.arange(6),
+        pin2net_map=np.array([0, 0, 1, 1, -1, 2]),
+    )
+    timing = SimpleNamespace(
+        net2driver_pin_map=np.array([0, 2, 5]),
+        flat_inst_arcs_by_level=np.array(
+            [
+                [0, 0, 0, 0, 0, 1, 0, 0],
+                [1, 2, 0, 0, 0, 0, 0, 1],
+                [3, 5, 0, 0, 0, 0, 0, 2],
+                [4, 5, 0, 0, 0, 0, 0, 2],
+            ]
+        ),
+        flat_inst_arcs_by_level_start=np.array([0, 1, 1, 1, 2, 2, 4]),
+    )
+    table = ColumnarPlaceTable(geometry, timing, None)
+    original = {"pin_rank": np.array([0, 0, 3, 0, 0, 5])}
+    _, repair = table.repair_design_inputs({}, original, repair_net_tree=False)
+    np.testing.assert_array_equal(repair["pin_rank"], [0, 0, 1, 0, 0, 2])
+    np.testing.assert_array_equal(original["pin_rank"], [0, 0, 3, 0, 0, 5])
+
+
+@pytest.mark.parametrize("protect_clocks", [True, False])
+def test_repair_recovers_only_verified_and_protected_clock_drivers(protect_clocks):
+    geometry = SimpleNamespace(
+        net_names=["root", "gate", "undriven", "unprotected", "data"],
+        flat_net2pin_map=np.arange(10),
+        flat_net2pin_start_map=np.arange(0, 11, 2),
+        pin2net_map=np.repeat(np.arange(5), 2),
+        pin2node_map=np.arange(10),
+    )
+    timing = SimpleNamespace(
+        clock_net_names=["root", "gate", "undriven", "unprotected"],
+        start_points=np.array([0, 6, 8]),
+        net2driver_pin_map=np.full(5, -1, dtype=np.int32),
+        flat_inst_arcs_by_level=np.array([[1, 2, 0, 0, 0, 0, 0, 1]]),
+    )
+    table = ColumnarPlaceTable(geometry, timing, None)
+    design = {"net2driver_pin_map": timing.net2driver_pin_map}
+    payload = {"clock_pins": np.array([1, 3, 5, 9])}
+    view, result = table.repair_design_inputs(
+        design, payload, repair_net_tree=protect_clocks
+    )
+    expected = [0, 2, -1, -1, -1] if protect_clocks else [-1] * 5
+    np.testing.assert_array_equal(view["net2driver_pin_map"], expected)
+    np.testing.assert_array_equal(table.net2driver_pin_map, [-1] * 5)
+    assert result is payload

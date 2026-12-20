@@ -3,6 +3,7 @@ import importlib
 import json
 import math
 import operator
+import re
 import shutil
 from copy import copy
 from dataclasses import asdict, dataclass, field, replace
@@ -21,6 +22,7 @@ from .backend_caps import DEFAULT_BACKEND_CAPS
 from .setup_reference import SetupReference
 
 _SIZING_CHUNK_SIZE = 65536
+_BUS_INDICES = re.compile(r"(?:\[-?[0-9]+\])+$")
 
 
 def _validate_ndarray_1d(values, name):
@@ -329,14 +331,36 @@ def _buffer_commit_order(indexed_action):
     )
 
 
-def _occupied_buffer_names(names, name_prefix):
-    byte_prefix = name_prefix.encode("utf-8")
+def _occupied_buffer_names(names):
+    # Only these two families can collide. Keep the table cache small even
+    # for large designs, and avoid shadowing a Verilog vector with a scalar.
     for name in names:
-        if isinstance(name, str):
-            if name.startswith(name_prefix):
-                yield name
-        elif isinstance(name, (bytes, bytearray)) and name.startswith(byte_prefix):
-            yield name.decode("utf-8", errors="replace")
+        if isinstance(name, (bytes, bytearray)):
+            if not name.startswith(b"buffer_coord") and b"__buffer" not in name:
+                continue
+            name = name.decode("utf-8", errors="replace")
+        if isinstance(name, str) and (name.startswith("buffer_coord") or "__buffer" in name):
+            yield name
+            bit = _BUS_INDICES.search(name)
+            if bit:
+                yield name[:bit.start()]
+
+
+def _unique_buffer_name(base, occupied, counters, netlist):
+    # Sizer uses physical names when resolving ties. Match the original
+    # bare name followed by 0, 1, ... independently for each source net.
+    index = counters.get(base, -1)
+    while True:
+        candidate = base if index == -1 else f"{base}{index}"
+        index += 1
+        # The placement projection omits supply and pinless nets.
+        if (
+            candidate not in occupied
+            and netlist.find_net_id(candidate) is None
+            and netlist.find_instance_id(candidate) is None
+        ):
+            counters[base] = index
+            return candidate
 
 
 @dataclass
@@ -528,16 +552,13 @@ class EccdbPlaceIOBackend:
             return []
 
         pydb = self.pydb
-        name_prefix = "eccdb_buffer_"
         cache = getattr(pydb, "_buffer_action_cache", None)
         if cache is None:
             libcell_index = {}
             for cell_index, name in enumerate(pydb.flat_libcell_names):
                 libcell_index.setdefault(name, cell_index)
             cache = _BufferActionCache(
-                occupied=frozenset(
-                    _occupied_buffer_names(chain(pydb.node_names, pydb.net_names), name_prefix)
-                ),
+                occupied=frozenset(_occupied_buffer_names(chain(pydb.node_names, pydb.net_names))),
                 libcell_index=libcell_index,
             )
             pydb._buffer_action_cache = cache
@@ -546,7 +567,8 @@ class EccdbPlaceIOBackend:
         occupied = cache.occupied
         arcs = cache.arcs
         sink_branches = {}
-        next_name = 0
+        counters = {}
+        netlist = self.database.netlist
         for index, action in ordered_actions:
             sink_pins = list(action.get("downstream_pin_names") or [action["load_pin_name"]])
             net = action["net_name"]
@@ -569,12 +591,8 @@ class EccdbPlaceIOBackend:
             if pins is None:
                 raise ValueError(f"buffer master {master!r} has no unique input/output arc")
             input_pin, output_pin = pins
-            while True:
-                name = f"{name_prefix}{next_name}"
-                downstream = f"{name_prefix}net_{next_name}"
-                next_name += 1
-                if name not in occupied and downstream not in occupied:
-                    break
+            name = _unique_buffer_name("buffer_coord", occupied, counters, netlist)
+            downstream = _unique_buffer_name(f"{net}__buffer", occupied, counters, netlist)
             # A repeater on the same edge moves the loads again, even when
             # the depth is unchanged. Each load must have the same upstream.
             branches = sink_branches.setdefault(net, {})

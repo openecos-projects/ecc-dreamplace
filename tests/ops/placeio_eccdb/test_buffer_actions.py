@@ -30,9 +30,12 @@ class SliceOnlyColumn:
 @pytest.fixture
 def backend():
     backend = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    backend.database = SimpleNamespace(
+        netlist=SimpleNamespace(find_net_id=lambda name: None, find_instance_id=lambda name: None)
+    )
     backend.pydb = CountingPlaceDB(
-        nodes=["eccdb_buffer_0"],
-        net_names=["source", "eccdb_buffer_net_1"],
+        nodes=["buffer_coord"],
+        net_names=["source", "source__buffer"],
         flat_libcell_names=["BUF", "BUF_ALT", "AMBIGUOUS", "MISSING", "UNUSED"],
         cell_id_2_libpin_id_start=[0, 2, 4, 7, 9, 11],
         flat_lib_pin_names=["A", "Y", "I", "Z", "A", "B", "Y", "A", "Y", "A", "Y"],
@@ -79,8 +82,8 @@ def test_buffer_tree_resolves_requested_masters_in_one_arc_scan(backend):
             "action_id": action_id,
             "parent_action_id": parent_id,
             "source_net": "source",
-            "instance_name": f"eccdb_buffer_{name_index}",
-            "net_name": f"eccdb_buffer_net_{name_index}",
+            "instance_name": f"buffer_coord{name_index}",
+            "net_name": f"source__buffer{name_index}",
             "master": master,
             "input_pin": input_pin,
             "output_pin": output_pin,
@@ -89,10 +92,10 @@ def test_buffer_tree_resolves_requested_masters_in_one_arc_scan(backend):
             "y": 4,
         }
         for action_id, parent_id, name_index, master, input_pin, output_pin, sinks in [
-            ("1", "", 2, "BUF", "A", "Y", ["u0/A", "u1/A", "u2/A"]),
-            ("0", "1", 3, "BUF", "A", "Y", ["u0/A", "u1/A"]),
-            ("2", "1", 4, "BUF_ALT", "I", "Z", ["u2/A"]),
-            ("3", "0", 5, "BUF", "A", "Y", ["u0/A"]),
+            ("1", "", 0, "BUF", "A", "Y", ["u0/A", "u1/A", "u2/A"]),
+            ("0", "1", 1, "BUF", "A", "Y", ["u0/A", "u1/A"]),
+            ("2", "1", 2, "BUF_ALT", "I", "Z", ["u2/A"]),
+            ("3", "0", 3, "BUF", "A", "Y", ["u0/A"]),
         ]
     ]
     assert backend.pydb.arc_scans == 1
@@ -132,12 +135,12 @@ def test_buffer_arc_cache_follows_pydb_lifetime(backend):
     first, = backend.buffer_actions(alternate)
 
     assert (first["input_pin"], first["output_pin"], first["instance_name"]) == (
-        "I", "Z", "eccdb_buffer_2",
+        "I", "Z", "buffer_coord0",
     )
     assert backend.pydb.arc_scans == 1
     backend.pydb = CountingPlaceDB(**(
         table_data | {
-            "nodes": ["eccdb_buffer_0", "eccdb_buffer_2"],
+            "nodes": ["buffer_coord", "buffer_coord0"],
             "arcs": [("Z", "I", 1, 0)],
         }
     ))
@@ -146,7 +149,7 @@ def test_buffer_arc_cache_follows_pydb_lifetime(backend):
     refreshed, = backend.buffer_actions(alternate)
 
     assert (refreshed["input_pin"], refreshed["output_pin"], refreshed["instance_name"]) == (
-        "Z", "I", "eccdb_buffer_3",
+        "Z", "I", "buffer_coord1",
     )
     assert backend.pydb.arc_scans == 1
     refreshed_table = ref(backend.pydb)
@@ -166,19 +169,19 @@ def test_buffer_name_planning_keeps_cached_base_occupancy(backend):
     assert backend.buffer_actions(actions) == expected
     assert backend.pydb.arc_scans == 1
     assert backend.pydb.node_name_reads == 1
-    assert backend.pydb._buffer_action_cache.occupied == {"eccdb_buffer_0", "eccdb_buffer_net_1"}
+    assert backend.pydb._buffer_action_cache.occupied == {"buffer_coord", "source__buffer"}
 
 
 @pytest.mark.parametrize("name_type", [bytes, bytearray])
 def test_buffer_name_planning_reserves_byte_names(backend, name_type):
     pydb = backend.pydb
-    pydb.nodes = ["node", b"macro", name_type(b"eccdb_buffer_0")]
-    pydb.net_names = ["source", b"other_net", name_type(b"eccdb_buffer_net_1")]
+    pydb.nodes = ["node", b"macro", name_type(b"buffer_coord")]
+    pydb.net_names = ["source", b"other_net", name_type(b"source__buffer")]
 
     row, = backend.buffer_actions([buffer_action("BUF", 0, "u0/A")])
 
-    assert (row["instance_name"], row["net_name"]) == ("eccdb_buffer_2", "eccdb_buffer_net_2")
-    assert pydb._buffer_action_cache.occupied == {"eccdb_buffer_0", "eccdb_buffer_net_1"}
+    assert (row["instance_name"], row["net_name"]) == ("buffer_coord0", "source__buffer0")
+    assert pydb._buffer_action_cache.occupied == {"buffer_coord", "source__buffer"}
 
 
 @pytest.mark.parametrize(
@@ -263,3 +266,38 @@ def test_buffer_order_rejects_invalid_ratio(backend, ratio):
     action = dict(buffer_action("BUF", 0, "u/A"), segment_split_ratio=ratio)
     with pytest.raises(ValueError, match="finite"):
         backend.buffer_actions([action])
+
+
+def test_buffer_names_follow_source_order_and_use_independent_suffixes(backend):
+    backend.pydb.nodes = ["driver", "n__buffer", b"buffer_coord1"]
+    backend.pydb.net_names = ["n", "m", "m__buffer0", "buffer_coord0"]
+    actions = [
+        dict(buffer_action("BUF", 0, "n0/A"), net_name="n"),
+        dict(buffer_action("BUF", 0, "m0/A"), net_name="m"),
+        dict(buffer_action("BUF", 1, "m0/A"), net_name="m"),
+    ]
+    rows = backend.buffer_actions(actions)
+    assert [(r["instance_name"], r["net_name"], r["parent_action_id"]) for r in rows] == [
+        ("buffer_coord", "m__buffer", ""),
+        ("buffer_coord2", "m__buffer1", "1"),
+        ("buffer_coord3", "n__buffer0", ""),
+    ]
+    assert backend.buffer_actions(actions) == rows
+
+
+def test_buffer_net_name_preserves_source_hierarchy_and_escapes(backend):
+    source = r"core.bank\[3\].read"
+    backend.pydb.net_names = [source, source + "__buffer0"]
+    rows = backend.buffer_actions([
+        dict(buffer_action("BUF", 0, "u/A"), net_name=source),
+        dict(buffer_action("BUF", 1, "u/A"), net_name=source),
+    ])
+    assert [r["net_name"] for r in rows] == [source + "__buffer", source + "__buffer1"]
+
+
+def test_buffer_names_skip_hidden_nets_and_vector_bases(backend):
+    backend.database.netlist.find_net_id = {"source__buffer0": 0, "buffer_coord0": 23}.get
+    backend.database.netlist.find_instance_id = {"buffer_coord1": 0}.get
+    backend.pydb.nodes.extend(["source__buffer1[0]", b"source__buffer2[-1][0]"])
+    row, = backend.buffer_actions([buffer_action("BUF", 0, "u/A")])
+    assert (row["instance_name"], row["net_name"]) == ("buffer_coord2", "source__buffer3")

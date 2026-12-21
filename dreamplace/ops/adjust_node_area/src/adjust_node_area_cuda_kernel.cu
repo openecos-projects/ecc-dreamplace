@@ -15,9 +15,12 @@ template <typename T>
 __device__ DEFINE_AVERAGE_SCALING_FUNCTION(T); 
 
 template <typename T>
-__device__ DEFINE_MAX_SCALING_FUNCTION(T); 
+__device__ DEFINE_MAX_SCALING_FUNCTION(T);
 
 template <typename T>
+__device__ DEFINE_AVERAGE_MULTIPLIER_FUNCTION(T);
+
+template <typename T, bool kAverageMultiplier = false>
 __global__ void computeInstanceRoutabilityOptimizationMap(
     const T *pos_x, const T *pos_y,
     const T *node_size_x, const T *node_size_y,
@@ -48,17 +51,32 @@ __global__ void computeInstanceRoutabilityOptimizationMap(
         bin_index_yl = DREAMPLACE_STD_NAMESPACE::max(bin_index_yl, 0);
         bin_index_yh = DREAMPLACE_STD_NAMESPACE::min(bin_index_yh, num_bins_y);
 
-        instance_route_area[i] = SCALING_OP(
-                routing_utilization_map, 
-                xl, yl, 
-                bin_size_x, bin_size_y, 
-                num_bins_x, num_bins_y, 
-                bin_index_xl, 
-                bin_index_yl, 
-                bin_index_xh, 
-                bin_index_yh, 
-                x_min, y_min, x_max, y_max
-                );
+        if (kAverageMultiplier)
+        {
+            instance_route_area[i] = averageMultiplier(
+                routing_utilization_map,
+                xl, yl,
+                bin_size_x, bin_size_y,
+                num_bins_x, num_bins_y,
+                bin_index_xl,
+                bin_index_yl,
+                bin_index_xh,
+                bin_index_yh,
+                x_min, y_min, x_max, y_max);
+        }
+        else
+        {
+            instance_route_area[i] = SCALING_OP(
+                routing_utilization_map,
+                xl, yl,
+                bin_size_x, bin_size_y,
+                num_bins_x, num_bins_y,
+                bin_index_xl,
+                bin_index_yl,
+                bin_index_xh,
+                bin_index_yh,
+                x_min, y_min, x_max, y_max);
+        }
     }
 }
 
@@ -75,7 +93,7 @@ int computeInstanceRoutabilityOptimizationMapCudaLauncher(
 {
     int thread_count = 512;
     int block_count = ceilDiv(num_movable_nodes, thread_count);
-    computeInstanceRoutabilityOptimizationMap<<<block_count, thread_count>>>(
+    computeInstanceRoutabilityOptimizationMap<T, false><<<block_count, thread_count>>>(
         pos_x, pos_y,
         node_size_x, node_size_y,
         routing_utilization_map,
@@ -87,16 +105,55 @@ int computeInstanceRoutabilityOptimizationMapCudaLauncher(
     return 0;
 }
 
-#define REGISTER_KERNEL_LAUNCHER(T)                                        \
-    template int computeInstanceRoutabilityOptimizationMapCudaLauncher<T>( \
-        const T *pos_x, const T *pos_y,                                    \
-        const T *node_size_x, const T *node_size_y,                        \
-        const T *routing_utilization_map,                                  \
-        T xl, T yl,                                                        \
-        T bin_size_x, T bin_size_y,                                        \
-        int num_bins_x, int num_bins_y,                                    \
-        int num_movable_nodes,                                             \
-        T *instance_route_area)
+template <typename T>
+int computeInstanceRoutabilityOptimizationAverageMultiplierCudaLauncher(
+    const T *pos_x, const T *pos_y,
+    const T *node_size_x, const T *node_size_y,
+    const T *routing_utilization_map,
+    T xl, T yl,
+    T bin_size_x, T bin_size_y,
+    int num_bins_x, int num_bins_y,
+    int num_movable_nodes,
+    T *instance_multiplier)
+{
+    if (num_movable_nodes <= 0)
+    {
+        return 0;
+    }
+    int thread_count = 512;
+    int block_count = ceilDiv(num_movable_nodes, thread_count);
+    computeInstanceRoutabilityOptimizationMap<T, true><<<block_count, thread_count>>>(
+        pos_x, pos_y,
+        node_size_x, node_size_y,
+        routing_utilization_map,
+        xl, yl,
+        bin_size_x, bin_size_y,
+        num_bins_x, num_bins_y,
+        num_movable_nodes,
+        instance_multiplier);
+    return 0;
+}
+
+#define REGISTER_KERNEL_LAUNCHER(T)                                            \
+    template int computeInstanceRoutabilityOptimizationMapCudaLauncher<T>(     \
+        const T *pos_x, const T *pos_y,                                        \
+        const T *node_size_x, const T *node_size_y,                            \
+        const T *routing_utilization_map,                                      \
+        T xl, T yl,                                                            \
+        T bin_size_x, T bin_size_y,                                            \
+        int num_bins_x, int num_bins_y,                                        \
+        int num_movable_nodes,                                                 \
+        T *instance_route_area);                                               \
+    template int                                                               \
+    computeInstanceRoutabilityOptimizationAverageMultiplierCudaLauncher<T>(    \
+        const T *pos_x, const T *pos_y,                                        \
+        const T *node_size_x, const T *node_size_y,                            \
+        const T *routing_utilization_map,                                      \
+        T xl, T yl,                                                            \
+        T bin_size_x, T bin_size_y,                                            \
+        int num_bins_x, int num_bins_y,                                        \
+        int num_movable_nodes,                                                 \
+        T *instance_multiplier)
 
 REGISTER_KERNEL_LAUNCHER(float);
 REGISTER_KERNEL_LAUNCHER(double);

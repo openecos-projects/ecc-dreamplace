@@ -160,6 +160,79 @@ class AdjustNodeAreaUnittest(unittest.TestCase):
                     torch.allclose(pin_offset_y_cuda.cpu(), pin_offset_y_cpu), \
                     "the results via CPU and GPU are different"
 
+    def test_forward_average_multiplier_overlap_and_cuda_parity(self):
+        # 2x2 non-square grid: x in [0, 4] (bin_w=2), y in [0, 6] (bin_h=3)
+        route_map = torch.tensor([[1.0, 3.0], [2.0, 5.0]], dtype=torch.float32)
+        op = adjust_node_area.ComputeNodeAreaFromRouteMap(
+            xl=0.0, yl=0.0, xh=4.0, yh=6.0,
+            num_movable_nodes=4, num_bins_x=2, num_bins_y=2,
+        )
+        # Cell 0: [0, 2] x [0, 3] exact bin (0,0), touches hot neighbors -> 1.0
+        # Cell 1: [1, 3] x [0, 3] half in (0,0)=1.0, half in (1,0)=2.0 -> 1.5
+        # Cell 2: [1, 3] x [1.5, 4.5] equal quarters in all 4 bins -> (1+3+2+5)/4 = 2.75
+        # Cell 3: [10, 11] x [10, 11] outside grid -> fallback 1.0
+        pos_x = torch.tensor([0.0, 1.0, 1.0, 10.0], dtype=torch.float32)
+        pos_y = torch.tensor([0.0, 0.0, 1.5, 10.0], dtype=torch.float32)
+        pos = torch.cat([pos_x, pos_y])
+        w = torch.tensor([2.0, 2.0, 2.0, 1.0], dtype=torch.float32)
+        h = torch.tensor([3.0, 3.0, 3.0, 1.0], dtype=torch.float32)
+        expected = torch.tensor([1.0, 1.5, 2.75, 1.0], dtype=torch.float32)
+
+        for dtype in (torch.float32, torch.float64):
+            out_cpu = op.forward_average_multiplier(
+                pos.to(dtype), w.to(dtype), h.to(dtype), route_map.to(dtype)
+            )
+            torch.testing.assert_close(out_cpu, expected.to(dtype))
+            if torch.cuda.is_available() and hasattr(adjust_node_area, "adjust_node_area_cuda"):
+                out_cuda = op.forward_average_multiplier(
+                    pos.to(dtype).cuda(),
+                    w.to(dtype).cuda(),
+                    h.to(dtype).cuda(),
+                    route_map.to(dtype).cuda(),
+                )
+                torch.testing.assert_close(out_cuda.cpu(), out_cpu)
+
+        # Native C++ extension rejects non-contiguous utilization map directly.
+        with self.assertRaises(RuntimeError):
+            adjust_node_area.adjust_node_area_cpp.forward_average_multiplier(
+                pos, w, h, route_map.t(), 2.0, 3.0, 0.0, 0.0, 4.0, 6.0, 4, 2, 2
+            )
+
+    def test_fast_egr_uses_recentered_ref_footprint(self):
+        from types import SimpleNamespace
+
+        # 3x1 grid: bin 0 = 1.0, bin 1 = 1.0, bin 2 = 2.0 (x in [0, 3], y in [0, 1])
+        # Cell live box [0.5, 2.5] x [0, 1] (center x=1.5, inflated width=2.0)
+        # Physical ref width=0.5 recentered at x=1.5 -> [1.25, 1.75] strictly inside bin 1 (1.0),
+        # so it should NOT see bin 2 (2.0) even on a freshly constructed AdjustNodeArea.
+        route_map = torch.tensor([[1.0], [1.0], [2.0]], dtype=torch.float32)
+        op = adjust_node_area.AdjustNodeArea(
+            flat_node2pin_map=torch.tensor([0], dtype=torch.int32),
+            flat_node2pin_start_map=torch.tensor([0, 1], dtype=torch.int32),
+            pin_weights=torch.tensor([1.0], dtype=torch.float32),
+            xl=0.0, yl=0.0, xh=3.0, yh=1.0,
+            num_movable_nodes=1, num_filler_nodes=0,
+            route_num_bins_x=3, route_num_bins_y=1,
+            pin_num_bins_x=3, pin_num_bins_y=1,
+            total_place_area=10.0, total_whitespace_area=8.0,
+            max_route_opt_adjust_rate=2.0, route_opt_adjust_exponent=1.0,
+            max_pin_opt_adjust_rate=2.0,
+            params=SimpleNamespace(fast_egr_area_adjust_flag=1),
+        )
+        pos = torch.tensor([0.5, 0.0], dtype=torch.float32)
+        live_w = torch.tensor([2.0], dtype=torch.float32)
+        live_h = torch.tensor([1.0], dtype=torch.float32)
+        ref_w = torch.tensor([0.5], dtype=torch.float32)
+        ref_h = torch.tensor([1.0], dtype=torch.float32)
+        flag_any, flag_route, _ = op(
+            pos, live_w.clone(), live_h.clone(),
+            torch.tensor([0.0]), torch.tensor([0.0]),
+            torch.tensor([0.8]), route_map, None,
+            ref_node_size_x=ref_w, ref_node_size_y=ref_h,
+        )
+        self.assertFalse(flag_any)
+        self.assertFalse(flag_route)
+
 
 if __name__ == '__main__':
     unittest.main()

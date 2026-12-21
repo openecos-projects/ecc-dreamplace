@@ -21,16 +21,33 @@ class CellPaddingGeometryTest(unittest.TestCase):
         self.assertEqual(compute_auto_bin_counts(10000, 1000, 0.5, 200, 100), (32, 16))
         self.assertEqual(compute_auto_bin_counts(10000, 1000, 0.5, 100, 200), (16, 32))
 
-    def test_large_design_is_capped_at_512(self):
+    def test_large_design_selects_512_below_1m_threshold(self):
         self.assertEqual(
             compute_auto_bin_counts(1000000, 1000000, 0.8, 1000, 1000),
             (512, 512),
         )
 
-    def test_konder_padded_area_reaches_cap(self):
+    def test_konder_padded_area_selects_512(self):
         self.assertEqual(
             compute_auto_bin_counts(6.91784e7, 844534, 0.367778, 14206, 14210),
             (512, 512),
+        )
+
+    def test_very_large_design_scales_to_1024_and_caps_at_2048(self):
+        # ideal_bin_count = 2.0M -> 1024x1024
+        self.assertEqual(
+            compute_auto_bin_counts(1.0e6, 2_000_000, 1.0, 1000, 1000),
+            (1024, 1024),
+        )
+        # ideal_bin_count = 5.0M -> 2048x2048
+        self.assertEqual(
+            compute_auto_bin_counts(1.0e6, 5_000_000, 1.0, 1000, 1000),
+            (2048, 2048),
+        )
+        # ideal_bin_count = 25.0M -> capped at 2048x2048
+        self.assertEqual(
+            compute_auto_bin_counts(1.0e6, 25_000_000, 1.0, 1000, 1000),
+            (2048, 2048),
         )
 
     def test_site_aligned_padding_updates_movable_geometry_and_pins(self):

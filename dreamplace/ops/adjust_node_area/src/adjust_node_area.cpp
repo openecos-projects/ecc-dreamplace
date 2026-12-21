@@ -19,6 +19,9 @@ template <typename T>
 DEFINE_MAX_SCALING_FUNCTION(T);
 
 template <typename T>
+DEFINE_AVERAGE_MULTIPLIER_FUNCTION(T);
+
+template <typename T, bool kAverageMultiplier = false>
 int computeInstanceRoutabilityOptimizationMapLauncher(
     const T *pos_x, const T *pos_y, const T *node_size_x, const T *node_size_y,
     const T *routing_utilization_map, T xl, T yl, T bin_size_x, T bin_size_y,
@@ -49,10 +52,17 @@ int computeInstanceRoutabilityOptimizationMapLauncher(
     bin_index_yl = DREAMPLACE_STD_NAMESPACE::max(bin_index_yl, 0);
     bin_index_yh = DREAMPLACE_STD_NAMESPACE::min(bin_index_yh, num_bins_y);
 
-    instance_route_area[i] =
-        SCALING_OP(routing_utilization_map, xl, yl, bin_size_x, bin_size_y,
-                   num_bins_x, num_bins_y, bin_index_xl, bin_index_yl,
-                   bin_index_xh, bin_index_yh, x_min, y_min, x_max, y_max);
+    if constexpr (kAverageMultiplier) {
+      instance_route_area[i] = averageMultiplier(
+          routing_utilization_map, xl, yl, bin_size_x, bin_size_y, num_bins_x,
+          num_bins_y, bin_index_xl, bin_index_yl, bin_index_xh, bin_index_yh,
+          x_min, y_min, x_max, y_max);
+    } else {
+      instance_route_area[i] =
+          SCALING_OP(routing_utilization_map, xl, yl, bin_size_x, bin_size_y,
+                     num_bins_x, num_bins_y, bin_index_xl, bin_index_yl,
+                     bin_index_xh, bin_index_yh, x_min, y_min, x_max, y_max);
+    }
   }
 
   return 0;
@@ -96,9 +106,67 @@ at::Tensor adjust_node_area_forward(at::Tensor pos, at::Tensor node_size_x,
   return instance_route_area;
 }
 
+at::Tensor adjust_node_area_forward_average_multiplier(
+    at::Tensor pos, at::Tensor node_size_x, at::Tensor node_size_y,
+    at::Tensor routing_utilization_map, double bin_size_x, double bin_size_y,
+    double xl, double yl, double xh, double yh, int num_movable_nodes,
+    int num_bins_x, int num_bins_y) {
+  CHECK_FLAT_CPU(pos);
+  CHECK_EVEN(pos);
+  CHECK_CONTIGUOUS(pos);
+
+  CHECK_FLAT_CPU(node_size_x);
+  CHECK_CONTIGUOUS(node_size_x);
+
+  CHECK_FLAT_CPU(node_size_y);
+  CHECK_CONTIGUOUS(node_size_y);
+
+  CHECK_CPU(routing_utilization_map);
+  CHECK_CONTIGUOUS(routing_utilization_map);
+
+  int num_nodes = pos.numel() / 2;
+  TORCH_CHECK(num_movable_nodes >= 0 && num_nodes >= num_movable_nodes &&
+                  node_size_x.numel() >= num_movable_nodes &&
+                  node_size_y.numel() >= num_movable_nodes,
+              "pos and node_size tensors must cover all movable nodes");
+  TORCH_CHECK(num_bins_x > 0 && num_bins_y > 0 &&
+                  routing_utilization_map.numel() ==
+                      static_cast<int64_t>(num_bins_x) * num_bins_y,
+              "routing_utilization_map must match num_bins_x * num_bins_y");
+  TORCH_CHECK(routing_utilization_map.scalar_type() == pos.scalar_type() &&
+                  node_size_x.scalar_type() == pos.scalar_type() &&
+                  node_size_y.scalar_type() == pos.scalar_type(),
+              "input tensors must have matching dtype");
+
+  at::Tensor instance_multiplier =
+      at::empty({num_movable_nodes}, pos.options());
+  if (num_movable_nodes == 0) {
+    return instance_multiplier;
+  }
+
+  DREAMPLACE_DISPATCH_FLOATING_TYPES(
+      pos, "computeInstanceRoutabilityOptimizationMapAverageMultiplierLauncher",
+      [&] {
+        computeInstanceRoutabilityOptimizationMapLauncher<scalar_t, true>(
+            DREAMPLACE_TENSOR_DATA_PTR(pos, scalar_t),
+            DREAMPLACE_TENSOR_DATA_PTR(pos, scalar_t) + num_nodes,
+            DREAMPLACE_TENSOR_DATA_PTR(node_size_x, scalar_t),
+            DREAMPLACE_TENSOR_DATA_PTR(node_size_y, scalar_t),
+            DREAMPLACE_TENSOR_DATA_PTR(routing_utilization_map, scalar_t), xl,
+            yl, bin_size_x, bin_size_y, num_bins_x, num_bins_y,
+            num_movable_nodes, at::get_num_threads(),
+            DREAMPLACE_TENSOR_DATA_PTR(instance_multiplier, scalar_t));
+      });
+
+  return instance_multiplier;
+}
+
 DREAMPLACE_END_NAMESPACE
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("forward", &DREAMPLACE_NAMESPACE::adjust_node_area_forward,
         "Compute adjusted area for routability optimization");
+  m.def("forward_average_multiplier",
+        &DREAMPLACE_NAMESPACE::adjust_node_area_forward_average_multiplier,
+        "Compute overlap-averaged routability multiplier on a footprint");
 }

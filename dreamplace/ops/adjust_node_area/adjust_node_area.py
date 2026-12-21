@@ -45,6 +45,18 @@ class ComputeNodeAreaFromRouteMap(nn.Module):
                       self.num_bins_x, self.num_bins_y)
         return output
 
+    def forward_average_multiplier(self, pos, node_size_x, node_size_y,
+                                   utilization_map):
+        if pos.is_cuda:
+            func = adjust_node_area_cuda.forward_average_multiplier
+        else:
+            func = adjust_node_area_cpp.forward_average_multiplier
+        return func(pos, node_size_x, node_size_y,
+                    utilization_map.contiguous(),
+                    self.bin_size_x, self.bin_size_y, self.xl, self.yl,
+                    self.xh, self.yh, self.num_movable_nodes,
+                    self.num_bins_x, self.num_bins_y)
+
 
 class ComputeNodeAreaFromPinMap(ComputeNodeAreaFromRouteMap):
     def __init__(self, pin_weights, flat_node2pin_start_map, xl, yl, xh, yh,
@@ -648,7 +660,8 @@ class AdjustNodeArea(nn.Module):
     def forward(self, pos, node_size_x, node_size_y, pin_offset_x,
                 pin_offset_y, target_density, route_utilization_map,
                 pin_utilization_map, modularity_maps=None, inflation_round=0,
-                fixed_target_area=None):
+                fixed_target_area=None, ref_node_size_x=None,
+                ref_node_size_y=None):
 
         with torch.no_grad():
             adjust_area_flag = True
@@ -718,8 +731,45 @@ class AdjustNodeArea(nn.Module):
                         min=self.min_route_opt_adjust_rate,
                         max=self.max_route_opt_adjust_rate,
                     )
-                    route_opt_area = self.compute_node_area_route(
-                        pos, node_size_x, node_size_y, route_effective_map)
+                    use_ref_footprint_avg = bool(
+                        self.params is not None
+                        and getattr(self.params, "fast_egr_area_adjust_flag", False)
+                    )
+                    if use_ref_footprint_avg and hasattr(
+                        self.compute_node_area_route,
+                        "forward_average_multiplier",
+                    ):
+                        # Sample congestion with physical cell footprints
+                        # recentered at live cell centers + overlap averaging
+                        # so cells do not dilate single-bin spikes or snowball
+                        # their sampling footprint across rounds.
+                        if ref_node_size_x is not None and ref_node_size_y is not None:
+                            ref_w = ref_node_size_x[:self.num_movable_nodes].to(
+                                device=pos.device, dtype=pos.dtype
+                            ).contiguous()
+                            ref_h = ref_node_size_y[:self.num_movable_nodes].to(
+                                device=pos.device, dtype=pos.dtype
+                            ).contiguous()
+                        else:
+                            ref_w = node_size_x_movable.contiguous()
+                            ref_h = node_size_y_movable.contiguous()
+                        num_nodes = pos.numel() // 2
+                        ref_pos = pos.clone()
+                        ref_pos[:self.num_movable_nodes] = (
+                            pos[:self.num_movable_nodes]
+                            + 0.5 * (node_size_x_movable - ref_w)
+                        )
+                        ref_pos[num_nodes:num_nodes + self.num_movable_nodes] = (
+                            pos[num_nodes:num_nodes + self.num_movable_nodes]
+                            + 0.5 * (node_size_y_movable - ref_h)
+                        )
+                        mean_mult = self.compute_node_area_route.forward_average_multiplier(
+                            ref_pos, ref_w, ref_h, route_effective_map
+                        )
+                        route_opt_area = old_movable_area * mean_mult
+                    else:
+                        route_opt_area = self.compute_node_area_route(
+                            pos, node_size_x, node_size_y, route_effective_map)
             # compute pin density optimized area
             if adjust_pin_area_flag:
                 pin_opt_area = self.compute_node_area_pin(

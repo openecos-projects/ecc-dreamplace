@@ -2521,6 +2521,8 @@ class PlaceObj(nn.Module):
         self.l_shape_routability_weight.data.fill_(self.l_shape_routability_weight_init)
         self._l_shape_weight_initialized = False
         self._l_shape_weight_anchor = None
+        self._l_shape_weight_last_update_iter = None
+        self._l_shape_weight_last_update_diag = None
         self.l_shape_last_weight = None
         self.l_shape_last_target_weight = None
         self.l_shape_last_weight_candidate = None

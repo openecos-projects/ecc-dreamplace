@@ -6309,15 +6309,6 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                         iteration=iteration,
                                     )
                                     model.reset_l_shape_weight_state()
-                                    optimizer.load_state_dict(initial_state)
-                                    initialize_learning_rate(model.data_collections.pos[0])
-                                    model.Lsub_iteration = model.routability_Lsub_iteration
-                                    routability_controller.after_geometry_change(
-                                        model=model,
-                                        position=model.data_collections.pos[0],
-                                    )
-                                    best_metric[0] = None
-                                    best_pos[0] = None
                                     keep_during_inflation = getattr(params, "l_shape_keep_during_inflation", False)
                                     if getattr(model, "use_l_shape_routability", False) and not keep_during_inflation:
                                         l_shape_policy.disable_for_recovery(
@@ -6327,6 +6318,15 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                             update_threshold=True,
                                             inflation_round=num_area_adjust,
                                         )
+                                    optimizer.load_state_dict(initial_state)
+                                    initialize_learning_rate(model.data_collections.pos[0])
+                                    model.Lsub_iteration = model.routability_Lsub_iteration
+                                    routability_controller.after_geometry_change(
+                                        model=model,
+                                        position=model.data_collections.pos[0],
+                                    )
+                                    best_metric[0] = None
+                                    best_pos[0] = None
                                     break
                                 if cooptimization is not None:
                                     cooptimization.before_inflation(
@@ -6729,6 +6729,17 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                         iteration=iteration,
                                     )
                                     model.reset_l_shape_weight_state()
+                                    # Apply keep_during_inflation=0 recovery disable before
+                                    # restart LR estimation so LR probes match the active objective.
+                                    keep_during_inflation = getattr(params, "l_shape_keep_during_inflation", False)
+                                    if getattr(model, "use_l_shape_routability", False) and not keep_during_inflation:
+                                        l_shape_policy.disable_for_recovery(
+                                            model,
+                                            iteration,
+                                            reason="inflation",
+                                            update_threshold=True,
+                                            inflation_round=num_area_adjust,
+                                        )
                                     if model.density_weight.numel() == 1:
                                         density_weight_repr = "%.6E" % (
                                             model.density_weight.detach().cpu().item()
@@ -6770,19 +6781,6 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                                     # reset best metric
                                     best_metric[0] = None
                                     best_pos[0] = None
-
-                                    # disable L-shape during inflation recovery;
-                                    # it will re-enable when overflow drops below threshold again
-                                    # NOTE: can be overridden by l_shape_keep_during_inflation parameter
-                                    keep_during_inflation = getattr(params, "l_shape_keep_during_inflation", False)
-                                    if getattr(model, "use_l_shape_routability", False) and not keep_during_inflation:
-                                        l_shape_policy.disable_for_recovery(
-                                            model,
-                                            iteration,
-                                            reason="inflation",
-                                            update_threshold=True,
-                                            inflation_round=num_area_adjust,
-                                        )
 
                                     break
                                 else:

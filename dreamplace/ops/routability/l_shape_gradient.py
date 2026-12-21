@@ -126,10 +126,18 @@ def apply_l_shape_gradient(model, pos, obj, wirelength_grad_raw=None):
     if anchor is not None and max_multiplier > 0.0:
         weight_max = min(weight_max, float(anchor) * max_multiplier)
 
-    # 自适应调整权重
-    # 目标: raw l_shape_grad_norm * weight ≈ target_ratio * raw wirelength_grad_norm
+    # Adapt L-shape weight at most once per outer iteration so subsequent
+    # line-search and LR-probe evaluations share a fixed weight.
+    # Target: raw l_shape_grad_norm * weight ~= target_ratio * raw wirelength_grad_norm.
+    already_updated_this_iter = (
+        bool(getattr(model, "_l_shape_weight_initialized", False))
+        and current_iteration is not None
+        and getattr(model, "_l_shape_weight_last_update_iter", None)
+        == current_iteration
+    )
     if (
-        l_shape_grad_raw_norm_value > 1e-10
+        not already_updated_this_iter
+        and l_shape_grad_raw_norm_value > 1e-10
         and reference_grad_norm_value > 1e-10
     ):
         target_weight = model._compute_l_shape_target_weight(
@@ -165,6 +173,12 @@ def apply_l_shape_gradient(model, pos, obj, wirelength_grad_raw=None):
         new_weight = max(model.l_shape_weight_min, min(weight_max, new_weight))
         if initializing:
             model._l_shape_weight_anchor = float(new_weight)
+        model._l_shape_weight_last_update_iter = current_iteration
+        model._l_shape_weight_last_update_diag = (
+            target_weight_value,
+            weight_candidate_value,
+            bool(cap_active),
+        )
         current_weight = float(new_weight)
         model.l_shape_routability_weight.data.fill_(current_weight)
         pos.grad.data.mul_(current_weight)
@@ -179,6 +193,10 @@ def apply_l_shape_gradient(model, pos, obj, wirelength_grad_raw=None):
             f"weight={old_weight:.4e}->{new_weight:.4e}"
         )
     else:
+        if already_updated_this_iter:
+            prev_diag = getattr(model, "_l_shape_weight_last_update_diag", None)
+            if prev_diag is not None:
+                target_weight_value, weight_candidate_value, cap_active = prev_diag
         pos.grad.data.mul_(current_weight)
 
     l_shape_weighted = l_shape_cost * model.l_shape_routability_weight.item()

@@ -650,6 +650,34 @@ class MacroPlaceDB(object):
                 rail_boxes[:, 3] = rail_boxes[:, 1] + rail_h * scale_factor
         self._static_geometry_scaled = True
 
+    def _infer_ecc_place_blockages(self, pydb, params):
+        if (
+            hasattr(pydb, "num_place_blockages")
+            or str(getattr(params, "place_io_engine", "ieda") or "ieda").strip().lower() != "ecc"
+            or self.num_terminals <= 0
+        ):
+            return
+        fixed_start = (
+            self.num_physical_nodes - self.num_terminals - self.num_terminal_NIs
+        )
+        fixed_end = fixed_start + self.num_terminals
+        if not (0 <= fixed_start < fixed_end <= len(self.node2orig_node_map)):
+            return
+        fixed_orig = self.node2orig_node_map[fixed_start:fixed_end]
+        trailing_blockages = 0
+        for orig_id in fixed_orig[::-1]:
+            if orig_id < 0:
+                trailing_blockages += 1
+            else:
+                break
+        if trailing_blockages > 0:
+            self.num_place_blockages = trailing_blockages
+            self._validate_place_blockage_bookkeeping()
+            logging.info(
+                "Inferred ECC num_place_blockages=%d from trailing synthetic fixed terminals (node2orig_node_map < 0)",
+                self.num_place_blockages,
+            )
+
     def _validate_place_blockage_bookkeeping(self):
         blockage_count = int(getattr(self, "num_place_blockages", 0))
         terminal_count = int(getattr(self, "num_terminals", 0))
@@ -4713,6 +4741,7 @@ class MacroPlaceDB(object):
         self.macro_writeback_candidate.setflags(write=False)
         self.node2orig_node_map = np.array(
             pydb.node2orig_node_map, dtype=np.int32)
+        self._infer_ecc_place_blockages(pydb, params)
         self.pin_direct = np.array(pydb.pin_direct, dtype=np.bytes_)
         # BUG all the pin offsets are -1
         self.pin_offset_x = np.array(pydb.pin_offset_x, dtype=self.dtype)

@@ -341,10 +341,7 @@ class LShapeRoutabilityOp(nn.Module):
                 ),
                 profile_enabled=self.profile_enabled,
                 log_verbose=self.log_verbose,
-                clamp_initial_density_to_capacity=fast_egr
-                and _fast_egr_as_bool(
-                    getattr(params, "fast_egr_clamp_initial_density", 1), True
-                ),
+                clamp_initial_density_to_capacity=fast_egr,
                 capacity_al_enable=self.capacity_al_enable,
                 boundary_source_enable=self.boundary_source_enable,
                 boundary_source_width_bins=self.boundary_source_width_bins,
@@ -736,6 +733,7 @@ class LShapeRoutabilityOp(nn.Module):
         self.update_per_net_topology(topo_cache=topo_cache, topo_stats=topo_stats)
 
     def _clear_ggr_fast_path_cache(self):
+        self._ggr_fast_path_topo_gen = None
         self._ggr_vertex_x_cache = None
         self._ggr_vertex_y_cache = None
         self._ggr_flat_from_cache = None
@@ -789,8 +787,17 @@ class LShapeRoutabilityOp(nn.Module):
         return pin_coord.index_select(0, cache["indices"]).contiguous()
 
     def _try_ggr_topology_fast_path(self, pin_pos, steiner_topo_op):
-        if not bool(getattr(self.params, "l_shape_use_ggr_topology", False)):
+        use_ggr_topology = bool(getattr(self.params, "l_shape_use_ggr_topology", False))
+        use_fast_egr_gpu_path = pin_pos.is_cuda and bool(
+            getattr(self.params, "fast_egr_l_shape_flag", False)
+        )
+        if not (use_ggr_topology or use_fast_egr_gpu_path):
             return None
+
+        topo_gen = getattr(steiner_topo_op, "topology_generation", None)
+        if getattr(self, "_ggr_fast_path_topo_gen", None) != topo_gen:
+            self._clear_ggr_fast_path_cache()
+            self._ggr_fast_path_topo_gen = topo_gen
 
         pin_relate_x = getattr(steiner_topo_op, "pin_relate_x", None)
         pin_relate_y = getattr(steiner_topo_op, "pin_relate_y", None)
@@ -855,8 +862,10 @@ class LShapeRoutabilityOp(nn.Module):
                     )
 
             if self.log_verbose >= 1 and not self._ggr_fast_path_log_emitted:
+                source_label = "GGR" if use_ggr_topology else "FastEGR/FLUTE"
                 logger.info(
-                    "Using GGR topology GPU fast path for L-shape vertex gather: vertices=%d edges=%d deterministic=%s",
+                    "Using %s topology GPU fast path for L-shape vertex gather: vertices=%d edges=%d deterministic=%s",
+                    source_label,
                     num_vertices,
                     int(flat_pin_from.numel()),
                     self.deterministic_flag,

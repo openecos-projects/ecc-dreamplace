@@ -502,22 +502,7 @@ class Params:
             else:
                 raise ValueError("%s must be 0 or 1" % flag_name)
 
-    def normalize_fast_egr_params(self):
-        for name, choices in (
-            (
-                "fast_egr_area_adjust_congestion_mode",
-                ("max_hv", "max_hv_effective", "union"),
-            ),
-            ("fast_egr_area_adjust_grid_mode", ("placement", "route_grid")),
-            ("fast_egr_area_adjust_bbox_mode", ("die", "core")),
-        ):
-            value = getattr(self, name, choices[0])
-            if not isinstance(value, str) or value.strip().lower() not in choices:
-                raise ValueError("%s must be one of %s" % (name, ", ".join(choices)))
-            setattr(self, name, value.strip().lower())
-
     def normalize_params(self):
-        self.normalize_fast_egr_params()
         self.normalize_removed_l_shape_weight_schedule()
         self.normalize_iopin_density_weight()
         self.normalize_m2_pg_rail_density_weight()

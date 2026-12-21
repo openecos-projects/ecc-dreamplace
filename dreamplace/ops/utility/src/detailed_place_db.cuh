@@ -83,13 +83,19 @@ struct DetailedPlaceDB
     int num_pins; 
     int num_regions; ///< number of regions for flat_region_boxes and flat_region_boxes_start
 
-    inline __device__ int pos2site_x(T xx) const 
+    inline __host__ __device__ int pos2site_x(T xx) const
     {
-        return min(max((int)floorDiv((xx-xl), site_width), 0), num_sites_x-1); 
+        int sx = (int)floorDiv((xx-xl), site_width);
+        if (sx < 0) sx = 0;
+        if (sx > num_sites_x-1) sx = num_sites_x-1;
+        return sx;
     }
-    inline __device__ int pos2site_y(T yy) const 
+    inline __host__ __device__ int pos2site_y(T yy) const
     {
-        return min(max((int)floorDiv((yy-yl), row_height), 0), num_sites_y-1); 
+        int sy = (int)floorDiv((yy-yl), row_height);
+        if (sy < 0) sy = 0;
+        if (sy > num_sites_y-1) sy = num_sites_y-1;
+        return sy;
     }
     /// @brief site index as an upper bound 
     inline __device__ int pos2site_ub_x(T xx) const  
@@ -165,6 +171,19 @@ struct DetailedPlaceDB
     inline __host__ __device__ T net_weight(int net_id) const
     {
         return (net_weights != nullptr) ? net_weights[net_id] : (T)1;
+    }
+    inline __host__ __device__ bool active_net(int net_id) const
+    {
+        return net_mask[net_id] && net_weight(net_id) > (T)0;
+    }
+    inline __host__ __device__ bool has_star_pairs() const
+    {
+        return false;
+    }
+    template <typename Fn>
+    inline __host__ __device__ bool any_star_pair_neighbor(int, int, Fn&&) const
+    {
+        return false;
     }
     inline __host__ __device__ bool within_displacement(int node_id, T target_x, T target_y) const
     {

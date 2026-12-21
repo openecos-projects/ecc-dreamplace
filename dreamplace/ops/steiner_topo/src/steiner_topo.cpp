@@ -134,8 +134,13 @@ int computeSteinerTreeLauncher(
 
   constexpr int scale = 1000;
   int total_steiner = 0;
+  // Each netid writes exclusively to net_result[netid] and wl[netid],
+  // flute::flute() reads an immutable LUT initialized via std::call_once,
+  // and total_steiner is an exact integer reduction; merge below runs in
+  // strict 0..num_nets-1 order, so parallel execution is bit-exact deterministic.
+  (void)deterministic_flag;
 
-#pragma omp parallel for reduction(+ : total_steiner) if(!deterministic_flag)
+#pragma omp parallel for schedule(guided, 256) reduction(+ : total_steiner)
   for (int netid = 0; netid < num_nets; ++netid) {
     NetResult &result = net_result[netid];
     if (!result.net_flat_topo_idx.empty()) {
@@ -570,7 +575,7 @@ int computeSteinerTreeLauncher(
 
   // --- merge net results ---
   int total_vtx = num_pins + total_steiner;
-  std::vector<std::vector<int>> global_adj(total_vtx);
+  std::vector<int> child_count(total_vtx, 0);
   newx.resize(total_vtx);
   newy.resize(total_vtx);
   vtx_relate_x.resize(total_vtx);
@@ -602,30 +607,52 @@ int computeSteinerTreeLauncher(
       int global_idx = local2global(local_id);
       newx[global_idx] = static_cast<T>(net_result[netid].newx[local_id]) / static_cast<T>(scale);
       newy[global_idx] = static_cast<T>(net_result[netid].newy[local_id]) / static_cast<T>(scale);
-      vtx_fa[global_idx] = local2global(net_result[netid].vtx_fa[local_id]);
+      int parent_global = local2global(net_result[netid].vtx_fa[local_id]);
+      vtx_fa[global_idx] = parent_global;
       vtx_relate_x[global_idx] = local2global(net_result[netid].vtx_relate_x[local_id]);
       vtx_relate_y[global_idx] = local2global(net_result[netid].vtx_relate_y[local_id]);
       net_flat_topo_idx[net_flat_topo_idx_start[netid] + local_id] = 
           local2global(net_result[netid].net_flat_topo_idx[local_id]);
-      if (vtx_fa[global_idx] != -1) {
-        global_adj[vtx_fa[global_idx]].push_back(global_idx);
+      if (parent_global != -1) {
+        ++child_count[parent_global];
       }
     }
   }
-  
-  flat_vtx_to.reserve(total_vtx);
-  flat_vtx_from.reserve(total_vtx);
+
   flat_vtx_to_start.resize(total_vtx + 1);
   flat_vtx_to_start[0] = 0;
-
   for (int i = 0; i < total_vtx; ++i) {
-      for (int neighbor : global_adj[i]) {
-          flat_vtx_to.push_back(neighbor);
-          flat_vtx_from.push_back(i);
-      }
-      flat_vtx_to_start[i + 1] = flat_vtx_to.size();
+    flat_vtx_to_start[i + 1] = flat_vtx_to_start[i] + child_count[i];
   }
-  
+  const int total_edges = flat_vtx_to_start[total_vtx];
+  flat_vtx_to.resize(total_edges);
+  flat_vtx_from.resize(total_edges);
+  std::vector<int> write_cursor(flat_vtx_to_start.begin(),
+                                flat_vtx_to_start.begin() + total_vtx);
+  for (int netid = 0; netid < num_nets; ++netid) {
+    int degree = netpin_start[netid + 1] - netpin_start[netid];
+    int degree_steiner = net_result[netid].num_steiner;
+    auto local2global = [&degree, &net_result, &netid,
+                         &netsteiner_start](int idx) {
+      if (idx == -1) {
+        return idx;
+      } else if (idx < degree) {
+        return net_result[netid].local2global_idx[idx];
+      } else {
+        return netsteiner_start[netid] + idx - degree;
+      }
+    };
+    for (int local_id = 0; local_id < degree + degree_steiner; ++local_id) {
+      int global_idx = local2global(local_id);
+      int parent_global = vtx_fa[global_idx];
+      if (parent_global != -1) {
+        int pos_idx = write_cursor[parent_global]++;
+        flat_vtx_to[pos_idx] = global_idx;
+        flat_vtx_from[pos_idx] = parent_global;
+      }
+    }
+  }
+
   return 0;
 }
 
@@ -638,8 +665,9 @@ int computeSteinerPosLauncher(const T *pin_pos_x, const T *pin_pos_y,
                               bool deterministic_flag) {
   updated_newx.resize(num_vertices);
   updated_newy.resize(num_vertices);
+  (void)deterministic_flag;
 
-#pragma omp parallel for if(!deterministic_flag)
+#pragma omp parallel for
   for (int vtx_id = 0; vtx_id < num_vertices; ++vtx_id) {
     updated_newx[vtx_id] = pin_pos_x[vtx_relate_x[vtx_id]];
     updated_newy[vtx_id] = pin_pos_y[vtx_relate_y[vtx_id]];

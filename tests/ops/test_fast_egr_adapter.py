@@ -204,19 +204,22 @@ def test_flute_coordinates_and_history(placement, monkeypatch):
         }
     )
     session = SimpleNamespace(refresh=refresh)
+    created_configs = []
     monkeypatch.setattr(
         adapter,
         "_load_ecc_py",
-        lambda: SimpleNamespace(FastEgrSession=lambda **_: session),
+        lambda: SimpleNamespace(
+            FastEgrSession=lambda **kw: (created_configs.append(kw["config_dict"]), session)[1]
+        ),
     )
-    params.fast_egr_via_usage_weight = 0.5
     result = adapter.prepare_l_shape_inputs_from_fast_egr(*placement)
     args = refresh.call_args.kwargs
-    np.testing.assert_array_equal(args["node_x"], [104, 110])
+    assert "exact_track_clearance" not in created_configs[-1]
+    assert "node_x" not in args and "node_y" not in args
     np.testing.assert_array_equal(args["steiner_y"], [202, 206, 210, 204])
     np.testing.assert_array_equal(args["edge_net_id"], [0, -1, 0])
     np.testing.assert_array_equal(args["ignored_net_ids"], [1, 2])
-    assert torch.all(result["fix_usage_map_h"] == 2 + 3 + 0.5 * 5)
+    assert torch.all(result["fix_usage_map_h"] == 2 + 3 + 5)
     assert torch.all(result["demand_map"] == 2 * (4 + 5))
     assert not args["config_dict"]["reset_history"]
     db.node_size_y[:2] += [0.5, -0.5]

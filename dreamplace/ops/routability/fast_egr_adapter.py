@@ -9,13 +9,16 @@ import sys
 import numpy as np
 import torch
 
-from .gpugr_context import compute_route_grid_like_xplace, extract_movable_lpos
 from .profile_timing import l_shape_log_verbose, profile_scope
 from .route_map_utils import (
     normalize_placedb_name,
     project_xy_map,
     resolve_l_shape_wire_width,
 )
+
+# Built-in FastEGR defaults for placement inflation.
+_AREA_ADJUST_IGNORE_NET_DEGREE = 100
+_AREA_ADJUST_ENABLE_SOFT_Z = True
 
 
 def as_bool(value, default=False) -> bool:
@@ -34,10 +37,6 @@ def as_bool(value, default=False) -> bool:
         except ValueError as exc:
             raise ValueError(f"Invalid boolean flag value: {value!r}") from exc
     return bool(value)
-
-
-def _as_num(value, caster, default):
-    return caster(default if value is None else value)
 
 
 def is_fast_egr_l_shape_enabled(params) -> bool:
@@ -108,9 +107,7 @@ def _load_ecc_py():
     return ecc_mod
 
 
-def _get_session(
-    params, placedb, grid, *, bbox, exact_track_clearance, inflation=False
-):
+def _get_session(params, placedb, grid, *, bbox, inflation=False):
     _ensure_ecc_engine(params)
     config = dict(
         uniform_mode=True,
@@ -127,22 +124,12 @@ def _get_session(
         ),
         num_threads=int(getattr(params, "num_threads", 0) or 0),
     )
-    if exact_track_clearance:
-        config["exact_track_clearance"] = True
     if bbox == "core":
         unscale, shift = _coordinate_transform(params)
         for name, offset in zip(("xl", "yl", "xh", "yh"), (shift[0], shift[1]) * 2):
             config[name] = float(getattr(placedb, name)) * unscale + float(offset)
 
-    # Inflation can resample the shared core grid without resetting L-shape history.
-    share = (
-        inflation
-        and bbox == "core"
-        and exact_track_clearance
-        == as_bool(getattr(params, "fast_egr_exact_track_clearance", 0))
-    )
-    separate = inflation and not share
-    slot = "_fast_egr_area_adjust_session" if separate else "_fast_egr_session"
+    slot = "_fast_egr_area_adjust_session" if inflation else "_fast_egr_session"
     settings = {
         k: round(v, 3) if isinstance(v, float) else v for k, v in config.items()
     }
@@ -152,13 +139,13 @@ def _get_session(
         settings,
     )
     previous_key, previous_grid = getattr(placedb, slot + "_key", None) or (None, None)
-    if previous_key == key and (previous_grid == grid or share):
+    if previous_key == key and previous_grid == grid:
         return getattr(placedb, slot), previous_grid
 
     session = _load_ecc_py().FastEgrSession(
         config_dict=dict(config, nx=grid[0], ny=grid[1])
     )
-    if not separate:
+    if not inflation:
         placedb.__dict__.pop("_fast_egr_node_size_sig", None)
         placedb.__dict__.pop("_fast_egr_last_pos", None)
     setattr(placedb, slot, session)
@@ -174,38 +161,14 @@ def _get_session(
 
 
 def get_or_create_fast_egr_session(params, placedb, num_bins_x, num_bins_y):
-    exact_track_clearance = as_bool(
-        getattr(params, "fast_egr_exact_track_clearance", 0)
-    )
     grid = (int(num_bins_x), int(num_bins_y))
-    session, _ = _get_session(
-        params, placedb, grid, bbox="core", exact_track_clearance=exact_track_clearance
-    )
+    session, _ = _get_session(params, placedb, grid, bbox="core", inflation=False)
     return session
 
 
 def get_or_create_fast_egr_area_adjust_session(params, placedb, num_bins_x, num_bins_y):
-    bbox = (
-        str(getattr(params, "fast_egr_area_adjust_bbox_mode", "die") or "die")
-        .strip()
-        .lower()
-    )
-    if bbox not in ("die", "core"):
-        raise ValueError(
-            f"fast_egr_area_adjust_bbox_mode must be 'die' or 'core', got {bbox!r}"
-        )
-    exact_track_clearance = as_bool(
-        getattr(params, "fast_egr_area_adjust_exact_track_clearance", 1), True
-    )
     grid = (int(num_bins_x), int(num_bins_y))
-    return _get_session(
-        params,
-        placedb,
-        grid,
-        bbox=bbox,
-        exact_track_clearance=exact_track_clearance,
-        inflation=True,
-    )
+    return _get_session(params, placedb, grid, bbox="die", inflation=True)
 
 
 def _array(values, dtype=None):
@@ -288,50 +251,33 @@ def _ignored_net_ids(placedb, *, net2pin_start=None, max_net_degree=0):
     return np.array(sorted(i for i in ignored_ids if i >= 0), dtype=np.int32)
 
 
-def _refresh_config(params, reset_history, *, include_history=True):
-    defaults = dict(
-        num_iters=3,
-        eta=0.5,
-        tau=0.25,
-        w_ovfl=10.0,
-        w_util=1.0,
-        w_macro=100.0,
-        mov_pin_weight=1.0,
-        mov_bottom_pin_coeff=1.25,
-        mov_orth_pin_coeff=0.10,
-        via_weight=0.25,
-    )
-    if include_history:
-        defaults.update(
-            hysteresis_delta=0.10,
-            steiner_match_max_dist_bins=1.5,
-            moved_ratio_reset_threshold=0.50,
-            cell_move_bin_threshold=3.0,
-        )
-    config = {
-        key: _as_num(
-            getattr(params, "fast_egr_" + key, default), type(default), default
-        )
-        for key, default in defaults.items()
-    }
-    for key, default in (
-        ("include_mov_usage_in_solver", 1),
-        ("enable_macro_inbox_z", 1),
+def _pin_movable_mask(placedb, num_pins: int):
+    pin_nodes = getattr(placedb, "pin2node_map", None)
+    if (
+        pin_nodes is not None
+        and len(pin_nodes) >= num_pins
+        and getattr(placedb, "num_movable_nodes", None) is not None
     ):
-        config[key] = as_bool(
-            getattr(params, "fast_egr_" + key, default), bool(default)
+        return _array(pin_nodes[:num_pins], np.int64) < int(
+            placedb.num_movable_nodes
         )
+    return None
+
+
+def _refresh_config(params, reset_history):
     want_soft = as_bool(getattr(params, "soft_l_assignment", 0), False)
     return dict(
-        config,
+        enable_soft_z=False,
         reset_history=bool(reset_history),
+        update_history=True,
         return_topology=False,
         return_soft_l_prob=want_soft,
         return_hard_l_dir=True,
+        compute_inflation_map=False,
     )
 
 
-def _flute_inputs(params, placedb, steiner_topo_op, pos):
+def _flute_inputs(params, placedb, steiner_topo_op):
     """Return FLUTE coordinates in DBU and the net ID of each edge."""
     unscale, shift = _coordinate_transform(params)
     sx = _array(_array(steiner_topo_op.newx) * unscale + shift[0], np.float32)
@@ -356,9 +302,9 @@ def _flute_inputs(params, placedb, steiner_topo_op, pos):
         num_real_pins=num_real_pins,
         ignored_net_ids=_ignored_net_ids(placedb),
     )
-    if pos is not None:
-        x, y = extract_movable_lpos(pos, params, placedb)
-        inputs.update(node_x=_array(x, np.float32), node_y=_array(y, np.float32))
+    pin_movable = _pin_movable_mask(placedb, num_real_pins)
+    if pin_movable is not None:
+        inputs["pin_movable"] = pin_movable
     return inputs
 
 
@@ -368,7 +314,7 @@ def prepare_l_shape_inputs_from_fast_egr(
     nx = int(getattr(params, "num_bins_x", placedb.num_bins_x))
     ny = int(getattr(params, "num_bins_y", placedb.num_bins_y))
     session = get_or_create_fast_egr_session(params, placedb, nx, ny)
-    refresh_args = _flute_inputs(params, placedb, steiner_topo_op, pos)
+    refresh_args = _flute_inputs(params, placedb, steiner_topo_op)
     signature = _size_signature(placedb, model)
     changed = signature != getattr(placedb, "_fast_egr_node_size_sig", signature)
     config = _refresh_config(params, reset_history or changed)
@@ -406,8 +352,6 @@ def prepare_l_shape_inputs_from_fast_egr(
         inputs["soft_l_prob"] = torch.from_numpy(
             _array(result["soft_l_prob"], np.float32)
         ).to(dtype=pos.dtype)
-    alpha_mov = _as_num(getattr(params, "fast_egr_mov_usage_weight", 1.0), float, 1.0)
-    alpha_via = _as_num(getattr(params, "fast_egr_via_usage_weight", 1.0), float, 1.0)
     for axis in ("h", "v"):
         supply = tensor("raw_capacity_" + axis)
         mov = tensor("mov_usage_" + axis)
@@ -416,7 +360,7 @@ def prepare_l_shape_inputs_from_fast_egr(
         inputs["supply_map_" + axis] = supply
         inputs["supply_original_" + axis] = supply.clone()
         inputs["fix_usage_map_" + axis] = (
-            tensor("fix_usage_" + axis) + alpha_mov * mov + alpha_via * via
+            tensor("fix_usage_" + axis) + mov + via
         ).clamp(min=0)
         inputs["raw_wire_demand_map_" + axis] = wire
         inputs["demand_map_" + axis] = wire + via
@@ -442,13 +386,8 @@ class FastEGRDirectionResolver:
         session = get_or_create_fast_egr_session(params, placedb, nx, ny)
         config = _refresh_config(params, reset_history=False)
         config["update_history"] = False
-        pos = (
-            self.pos
-            if self.pos is not None
-            else getattr(placedb, "_fast_egr_last_pos", None)
-        )
         result = session.refresh(
-            **_flute_inputs(params, placedb, steiner_topo_op, pos), config_dict=config
+            **_flute_inputs(params, placedb, steiner_topo_op), config_dict=config
         )
         l_shape_op = (
             getattr(self.model, "l_shape_routability_op", None)
@@ -475,33 +414,19 @@ def is_fast_egr_area_adjust_enabled(params) -> bool:
 
 def sync_route_grid_for_fast_egr(params, placedb, model=None):
     """Select the inflation grid independently of the persistent session grid."""
-    grid_mode = (
-        str(
-            getattr(params, "fast_egr_area_adjust_grid_mode", "placement")
-            or "placement"
-        )
-        .strip()
-        .lower()
+    route_nx = getattr(params, "route_num_bins_x", 0)
+    route_ny = getattr(params, "route_num_bins_y", 0)
+    grid = (
+        int(0 if route_nx is None else route_nx),
+        int(0 if route_ny is None else route_ny),
     )
-    if grid_mode == "route_grid":
-        grid = compute_route_grid_like_xplace(params, placedb)
-    elif grid_mode == "placement":
+    auto_bins = as_bool(getattr(params, "auto_adjust_bins", 0), False) or as_bool(
+        getattr(params, "enhanced_auto_adjust_bins", 0), False
+    )
+    if auto_bins or min(grid) <= 0:
         grid = (
-            _as_num(getattr(params, "route_num_bins_x", 0), int, 0),
-            _as_num(getattr(params, "route_num_bins_y", 0), int, 0),
-        )
-        auto_bins = as_bool(getattr(params, "auto_adjust_bins", 0), False) or as_bool(
-            getattr(params, "enhanced_auto_adjust_bins", 0), False
-        )
-        if auto_bins or min(grid) <= 0:
-            grid = (
-                int(getattr(params, "num_bins_x", placedb.num_bins_x)),
-                int(getattr(params, "num_bins_y", placedb.num_bins_y)),
-            )
-    else:
-        raise ValueError(
-            "fast_egr_area_adjust_grid_mode must be 'placement' "
-            f"or 'route_grid'; got {grid_mode!r}"
+            int(getattr(params, "num_bins_x", placedb.num_bins_x)),
+            int(getattr(params, "num_bins_y", placedb.num_bins_y)),
         )
     previous = (
         getattr(placedb, "num_routing_grids_x", None),
@@ -553,55 +478,19 @@ def _extract_live_pin_inputs(params, placedb, pin_pos_op, pos):
     unscale, shift = _coordinate_transform(params)
     pin_x = _array(coords[:num_pins] * unscale + shift[0], np.float32)
     pin_y = _array(coords[num_pins:] * unscale + shift[1], np.float32)
-    pin_nodes = getattr(placedb, "pin2node_map", None)
-    pin_movable = None
-    if (
-        pin_nodes is not None
-        and len(pin_nodes) >= num_pins
-        and getattr(placedb, "num_movable_nodes", None) is not None
-    ):
-        pin_movable = _array(pin_nodes[:num_pins], np.int64) < int(
-            placedb.num_movable_nodes
-        )
-    return pin_x, pin_y, pin_movable
+    return pin_x, pin_y, _pin_movable_mask(placedb, num_pins)
 
 
-def _area_adjust_ignore_net_degree(params):
-    value = getattr(params, "fast_egr_area_adjust_ignore_net_degree", 100)
-    return 100 if value is None else int(value)
-
-
-def _area_adjust_refresh_config(params):
-    def option(name, default):
-        value = getattr(params, "fast_egr_area_adjust_" + name, default)
-        return default if value is None else value
-
-    config = _refresh_config(params, reset_history=True, include_history=False)
-    config.update(
+def _area_adjust_refresh_config():
+    return dict(
+        enable_soft_z=_AREA_ADJUST_ENABLE_SOFT_Z,
+        reset_history=True,
         update_history=False,
-        compute_inflation_map=True,
+        return_topology=False,
         return_soft_l_prob=False,
         return_hard_l_dir=False,
-        eff_cap_floor_ratio=float(option("eff_cap_floor_ratio", 0.25)),
-        mask_macro_blocked_overflow=as_bool(option("mask_macro_blocked", 1), True),
-        enable_macro_outbox_u=as_bool(option("enable_macro_outbox_u", 1), True),
-        max_outbox_detour_bins=int(option("max_outbox_detour_bins", 48)),
-        outbox_detour_len_penalty=float(option("outbox_detour_len_penalty", 0.05)),
-        outbox_u_max_channels=int(option("outbox_u_max_channels", 8)),
-        outbox_u_tau=float(option("outbox_u_tau", 4.0)),
-        outbox_u_trunk_spread=int(option("outbox_u_trunk_spread", 6)),
-        solver_use_eff_cap=as_bool(option("solver_use_eff_cap", 1), True),
-        exempt_endpoint_macro_block=as_bool(
-            option("exempt_endpoint_macro_block", 1), True
-        ),
-        enable_congestion_z=as_bool(option("enable_congestion_z", 1), True),
-        congestion_z_max_channels=int(option("congestion_z_max_channels", 6)),
-        congestion_z_tau=float(option("congestion_z_tau", 2.0)),
-        pin_via_bottom_coeff=float(option("pin_via_bottom_coeff", 2.0)),
-        pin_via_orth_coeff=float(option("pin_via_orth_coeff", 1.6)),
-        num_iters=int(option("num_iters", 3)),
+        compute_inflation_map=True,
     )
-    return config
 
 
 class FastEGRAreaAdjust:
@@ -629,22 +518,7 @@ class FastEGRAreaAdjust:
             self.params, db, self.pin_pos_op, pos
         )
 
-        mode = (
-            str(
-                getattr(self.params, "fast_egr_area_adjust_congestion_mode", "max_hv")
-                or "max_hv"
-            )
-            .strip()
-            .lower()
-        )
-        mode_map = {"max_hv": 0, "max_hv_effective": 1, "union": 2}
-        if mode not in mode_map:
-            raise ValueError(
-                "fast_egr_area_adjust_congestion_mode must be one of "
-                f"{tuple(mode_map)}; got {mode!r}"
-            )
-        config = _area_adjust_refresh_config(self.params)
-        config["inflation_congestion_mode"] = mode_map[mode]
+        config = _area_adjust_refresh_config()
         flat_net2pin_start = _array(db.flat_net2pin_start_map, np.int32)
         result = session.refresh(
             pin_x=pin_x,
@@ -655,7 +529,7 @@ class FastEGRAreaAdjust:
             ignored_net_ids=_ignored_net_ids(
                 db,
                 net2pin_start=flat_net2pin_start,
-                max_net_degree=_area_adjust_ignore_net_degree(self.params),
+                max_net_degree=_AREA_ADJUST_IGNORE_NET_DEGREE,
             ),
             config_dict=config,
         )
@@ -679,16 +553,15 @@ class FastEGRAreaAdjust:
             metrics,
             gr_est_shorts=metrics["est_shorts"],
             elapsed_sec=metrics["elapsed_ms"] / 1000.0,
-            congestion_mode=mode,
+            congestion_mode="max_hv",
             route_xsize=grid[0],
             route_ysize=grid[1],
         )
         logging.info(
-            "FastEGR inflation signal=%s grid=%dx%d session=%dx%d "
+            "FastEGR inflation signal=max_hv grid=%dx%d session=%dx%d "
             "ovfl_max=%.3f ovfl_mean=%.3f "
             "ovfl_bin%%=%.2f h_util_max/top1=%.3f/%.3f v_util_max/top1=%.3f/%.3f "
-            "overflow_nets=%d est_shorts=%.3f outbox_detours=%d elapsed_ms=%.2f",
-            mode,
+            "overflow_nets=%d est_shorts=%.3f soft_z=%d macro_z=%d elapsed_ms=%.2f",
             *grid,
             *session_grid,
             metrics["inflation_ovfl_max"],
@@ -700,7 +573,8 @@ class FastEGRAreaAdjust:
             metrics["v_util_top1pct"],
             metrics["num_overflow_nets"],
             metrics["est_shorts"],
-            metrics["outbox_detour_edge_count"],
+            metrics.get("soft_z_edge_count", 0),
+            metrics.get("macro_detour_edge_count", 0),
             metrics["elapsed_ms"],
         )
         return utilization

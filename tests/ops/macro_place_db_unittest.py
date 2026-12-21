@@ -87,6 +87,18 @@ class MacroPlaceDBFixedMacroMaskTest(unittest.TestCase):
         self.assertEqual(placedb.fixed_macro_idx.tolist(), [2])
         self.assertEqual(placedb.num_fixed_macros, 1)
 
+    def test_ecc_missing_num_place_blockages_inferred_from_trailing_negative_orig_ids(self):
+        placedb = self._make_minimal_placedb()
+        placedb.num_place_blockages = 0
+        placedb.node2orig_node_map = np.array([0, 1, 2, -1, -1], dtype=np.int32)
+        params = self._make_params()
+        params.place_io_engine = "ecc"
+        placedb._infer_ecc_place_blockages(types.SimpleNamespace(), params)
+        placedb.update_macros(params)
+        self.assertEqual(placedb.num_place_blockages, 2)
+        self.assertEqual(placedb.fixed_macro_mask.tolist(), [True, False, False])
+        self.assertEqual(placedb.num_fixed_macros, 1)
+
 
 class MacroPlaceDBFixedAreaTest(unittest.TestCase):
     def test_initialize_preserves_native_union_area(self):

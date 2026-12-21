@@ -245,20 +245,21 @@ def _compute_enhanced_auto_adjust_bins(
 
 
 def compute_auto_bin_counts(movable_area, movable_count, target_density, width, height):
-    """Use GPL's area and aspect-ratio rule within DreamPlace's 512-bin limit."""
+    """Use GPL's area and aspect-ratio rule within DreamPlace's 2048-bin limit."""
+    max_bins = 2048
     average_area = movable_area / movable_count
     ideal_bin_count = max(4, width * height * target_density / average_area)
     ratio = 2 ** math.floor(math.log2(max(width, height) / min(width, height)))
-    # The shortest axis has at least two bins, so the ratio cannot exceed 256.
-    ratio = min(ratio, 256)
+    # The shortest axis has at least two bins, so the ratio cannot exceed max_bins // 2.
+    ratio = min(ratio, max_bins // 2)
 
     bin_count = 2
-    while bin_count < 512 and 4 * bin_count * bin_count * ratio <= ideal_bin_count:
+    while bin_count < max_bins and 4 * bin_count * bin_count * ratio <= ideal_bin_count:
         bin_count *= 2
 
     if width > height:
-        return min(512, bin_count * ratio), bin_count
-    return bin_count, min(512, bin_count * ratio)
+        return min(max_bins, bin_count * ratio), bin_count
+    return bin_count, min(max_bins, bin_count * ratio)
 
 
 class MacroPlaceDB(object):

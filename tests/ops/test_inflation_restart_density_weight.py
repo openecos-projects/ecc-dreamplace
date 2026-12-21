@@ -116,3 +116,65 @@ def test_inflation_density_weight_scale_schema_and_normalization():
     for invalid in (0.0, -0.1, float("nan"), float("inf"), None, "bad"):
         with pytest.raises(ValueError, match="inflation_density_weight_scale"):
             Params().fromJson({"inflation_density_weight_scale": invalid})
+
+
+def _make_positive_density_model(pos_vals):
+    model = PlaceObj.__new__(PlaceObj)
+    torch.nn.Module.__init__(model)
+    model.data_collections = SimpleNamespace(
+        pos=[torch.nn.Parameter(torch.tensor(pos_vals, dtype=torch.float64))]
+    )
+    model.op_collections = SimpleNamespace(
+        wirelength_op=lambda pos: (pos * torch.tensor([1.0, 2.0], dtype=pos.dtype)).sum()
+    )
+    model.placement_density = lambda pos: (pos * pos).sum()
+    model.placedb = SimpleNamespace(regions=[])
+    model.density_quad_coeff = 2000.0
+    model.quad_penalty = False
+    model.density_factor = 1.0
+    model.init_density = None
+    model._timing_geometry_cache = None
+    return model
+
+
+def test_restart_preserves_active_quad_reference_in_place_only():
+    model = _make_positive_density_model([10.0, 0.0])  # D0 = 100.0
+    params = _make_params(density_weight=1e-4, restart_scale=0.1)
+    model.initialize_density_weight(params, model.placedb)
+    init_d0 = model.init_density.clone()
+    init_precond = model.density_weight_grad_precond.clone()
+    init_quad_coeff = model.quad_penalty_coeff.clone()
+
+    # Simulate early-stage plateau enabling quad_penalty, then spreading to D_r = 1.0.
+    model.quad_penalty = True
+    with torch.no_grad():
+        model.data_collections.pos[0].copy_(torch.tensor([1.0, 0.0], dtype=torch.float64))
+
+    for _ in range(2):
+        w = model.initialize_restart_density_weight(params, model.placedb)
+        torch.testing.assert_close(model.init_density, init_d0)
+        torch.testing.assert_close(model.density_weight_grad_precond, init_precond)
+        torch.testing.assert_close(model.quad_penalty_coeff, init_quad_coeff)
+        # ||grad WL||_1 = 3.0, ||grad D||_1 = 2.0 -> w = 0.1 * 1.5 = 0.15
+        torch.testing.assert_close(w, torch.tensor([0.15], dtype=torch.float64))
+
+    # Ordinary initialize_density_weight still refreshes the reference.
+    model.initialize_density_weight(params, model.placedb)
+    torch.testing.assert_close(model.init_density, torch.tensor(1.0, dtype=torch.float64))
+
+
+def test_restart_refreshes_reference_when_quad_inactive_or_joint_sizing():
+    for quad_on, sizing_mode in ((False, "place_only"), (True, "joint")):
+        model = _make_positive_density_model([10.0, 0.0])
+        params = _make_params(density_weight=1e-4, restart_scale=0.1)
+        params.placement_sizing_mode = sizing_mode
+        model.initialize_density_weight(params, model.placedb)
+        model.quad_penalty = quad_on
+        with torch.no_grad():
+            model.data_collections.pos[0].copy_(
+                torch.tensor([1.0, 0.0], dtype=torch.float64)
+            )
+        model.initialize_restart_density_weight(params, model.placedb)
+        torch.testing.assert_close(
+            model.init_density, torch.tensor(1.0, dtype=torch.float64)
+        )

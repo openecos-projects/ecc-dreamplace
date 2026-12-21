@@ -63,4 +63,39 @@ DREAMPLACE_BEGIN_NAMESPACE
         return area * util;  \
     } 
 
+#define DEFINE_AVERAGE_MULTIPLIER_FUNCTION(T) \
+    T averageMultiplier( \
+            const T* routing_utilization_map,  \
+            T xl, T yl,  \
+            T bin_size_x, T bin_size_y,  \
+            int num_bins_x, int num_bins_y,  \
+            int bin_index_xl,  \
+            int bin_index_yl,  \
+            int bin_index_xh,  \
+            int bin_index_yh,  \
+            T x_min, T y_min, T x_max, T y_max \
+            ) \
+    { \
+        T weighted_sum = 0; \
+        T overlap_sum = 0; \
+        for (int x = bin_index_xl; x < bin_index_xh; ++x) \
+        { \
+            T bin_xl = xl + x * bin_size_x;  \
+            T bin_xh = bin_xl + bin_size_x;  \
+            T ox = DREAMPLACE_STD_NAMESPACE::max(DREAMPLACE_STD_NAMESPACE::min(x_max, bin_xh) - DREAMPLACE_STD_NAMESPACE::max(x_min, bin_xl), (T)0); \
+            if (ox <= (T)0) continue; \
+            for (int y = bin_index_yl; y < bin_index_yh; ++y) \
+            { \
+                T bin_yl = yl + y * bin_size_y;  \
+                T bin_yh = bin_yl + bin_size_y;  \
+                T oy = DREAMPLACE_STD_NAMESPACE::max(DREAMPLACE_STD_NAMESPACE::min(y_max, bin_yh) - DREAMPLACE_STD_NAMESPACE::max(y_min, bin_yl), (T)0); \
+                if (oy <= (T)0) continue; \
+                T overlap = ox * oy; \
+                overlap_sum += overlap; \
+                weighted_sum += overlap * routing_utilization_map[x * num_bins_y + y]; \
+            } \
+        } \
+        return overlap_sum > (T)0 ? (weighted_sum / overlap_sum) : (T)1;  \
+    }
+
 DREAMPLACE_END_NAMESPACE

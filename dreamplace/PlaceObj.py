@@ -10975,9 +10975,17 @@ class PlaceObj(nn.Module):
             params,
             placedb,
             density_weight_scale=density_weight_scale,
+            preserve_quad_reference=True,
         )
 
-    def _initialize_density_weight(self, params, placedb, *, density_weight_scale):
+    def _initialize_density_weight(
+        self,
+        params,
+        placedb,
+        *,
+        density_weight_scale,
+        preserve_quad_reference=False,
+    ):
         wirelength = self.op_collections.wirelength_op(self.data_collections.pos[0])
         if self.data_collections.pos[0].grad is not None:
             self.data_collections.pos[0].grad.zero_()
@@ -11039,14 +11047,25 @@ class PlaceObj(nn.Module):
         else:
             self._timing_geometry_cache = None
             density = self.placement_density(self.data_collections.pos[0])
-            # record initial density
-            self.init_density = density.data.clone()
-            self.density_weight_grad_precond = self.init_density.masked_scatter(
-                self.init_density > 0, 1 / self.init_density[self.init_density > 0]
+            # Keep the active quadratic objective reference across
+            # placement-only restarts while recomputing the raw-gradient weight.
+            keep_quad_ref = (
+                preserve_quad_reference
+                and getattr(self, "quad_penalty", False)
+                and getattr(params, "placement_sizing_mode", "place_only")
+                == "place_only"
+                and getattr(self, "init_density", None) is not None
+                and getattr(self, "density_weight_grad_precond", None) is not None
+                and getattr(self, "quad_penalty_coeff", None) is not None
             )
-            self.quad_penalty_coeff = (
-                self.density_quad_coeff / 2 * self.density_weight_grad_precond
-            )
+            if not keep_quad_ref:
+                self.init_density = density.data.clone()
+                self.density_weight_grad_precond = self.init_density.masked_scatter(
+                    self.init_density > 0, 1 / self.init_density[self.init_density > 0]
+                )
+                self.quad_penalty_coeff = (
+                    self.density_quad_coeff / 2 * self.density_weight_grad_precond
+                )
             try:
                 density.backward()
             finally:
@@ -11478,6 +11497,12 @@ class PlaceObj(nn.Module):
                 modularity_maps=modularity_maps,
                 inflation_round=inflation_round,
                 fixed_target_area=fixed_target_area,
+                ref_node_size_x=getattr(
+                    data_collections, "original_node_size_x", None
+                ),
+                ref_node_size_y=getattr(
+                    data_collections, "original_node_size_y", None
+                ),
             )
             if result[0]:
                 enhanced_inflation_controller.sync_node_areas(data_collections)

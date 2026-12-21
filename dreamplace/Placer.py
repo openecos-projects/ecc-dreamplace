@@ -2965,6 +2965,18 @@ class PlacementEngine:
         # self.placedb.write(self.params, self.gp_out_file)
 
     def run(self):
+        """Run the flow and return its result, with the cell padding it kept."""
+        from dreamplace.cell_padding import cell_padding_report
+
+        result = self._run_flow()
+        padding = cell_padding_report(self.params)
+        if padding is not None and isinstance(result, dict):
+            # The caller cannot see from the log that the padding was lowered.
+            result.setdefault("cell_padding", padding)
+            logging.info(f"Cell padding: {padding}")
+        return result
+
+    def _run_flow(self):
         # run entire placement flow
         print('read verilog done')
         # self.placedb = PlaceDB(engine_data_ieda)

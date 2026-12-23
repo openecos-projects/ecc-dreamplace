@@ -26,8 +26,8 @@ def multi_batch_route(tmp_path_factory):
     for index in range(65):
         components.extend(
             [
-                f"- s{index} BUFX1H7R + PLACED ( 1000 1000 ) N ;",
-                f"- t{index} BUFX1H7R + PLACED ( 8000 8000 ) N ;",
+                f"- s{index} BUFX1_9TSVT + PLACED ( 1000 1000 ) N ;",
+                f"- t{index} BUFX1_9TSVT + PLACED ( 8000 8000 ) N ;",
             ]
         )
         nets.append(f"- n{index} ( s{index} Y ) ( t{index} A ) ;")

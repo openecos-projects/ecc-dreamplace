@@ -46,13 +46,13 @@ def _fixture():
     ]
     buffer_library = {
         0: {
-            "master_name": "BUFX2H7H",
+            "master_name": "BUFX2_9THVT",
             "input_cap": 0.4,
             "delay": 2.0,
             "output_slew": 0.3,
         },
         1: {
-            "master_name": "BUFX4H7H",
+            "master_name": "BUFX4_9THVT",
             "input_cap": 0.8,
             "delay": 3.0,
             "output_slew": 0.2,
@@ -311,7 +311,7 @@ def test_state_builder_resolves_auto_x4_to_legal_buffer_master():
     )
 
     assert result.status == "ok"
-    assert result.metadata["fixed_buffer_master"] == "BUFX4H7H"
+    assert result.metadata["fixed_buffer_master"] == "BUFX4_9THVT"
     assert result.metadata["fixed_bsu_index"] == 1
     assert result.metadata["fixed_buffer_selection_source"] == "auto_x4"
     assert result.buffer_optimization_state.bsu_index().tolist() == [1.0]
@@ -347,7 +347,7 @@ def test_state_builder_explicit_bsu_index_overrides_default_master_selector():
     result = build_buffering_state_for_model(model, params, config)
 
     assert result.status == "ok"
-    assert result.metadata["fixed_buffer_master"] == "BUFX2H7H"
+    assert result.metadata["fixed_buffer_master"] == "BUFX2_9THVT"
     assert result.metadata["fixed_bsu_index"] == 0
     assert result.metadata["fixed_buffer_selection_source"] == "bsu_index"
 
@@ -374,11 +374,11 @@ def test_state_builder_segment_mode_builds_segment_count_state():
             buffering_max_repeaters_per_segment=3,
             buffering_segment_count_z_init=0.25,
             buffering_initial_bsu_index=1.0,
-            buffering_fixed_buffer_master="BUFX4H7H",
+            buffering_fixed_buffer_master="BUFX4_9THVT",
         ),
         SimpleNamespace(
             mode="segment",
-            fixed_buffer_master="BUFX4H7H",
+            fixed_buffer_master="BUFX4_9THVT",
             fixed_bsu_index=None,
         ),
     )
@@ -390,7 +390,7 @@ def test_state_builder_segment_mode_builds_segment_count_state():
     assert result.buffer_optimization_state.bsu_index_param is not None
     assert result.metadata["segment_count"] == 1
     assert result.metadata["full_design_scope"] is True
-    assert result.metadata["fixed_buffer_master"] == "BUFX4H7H"
+    assert result.metadata["fixed_buffer_master"] == "BUFX4_9THVT"
     assert result.metadata["fixed_bsu_index"] == 1
     assert result.metadata["fixed_buffer_selection_source"] == "exact_master"
     assert result.buffer_optimization_state.fixed_bsu_index == 1

@@ -42,7 +42,7 @@ def _action(net_name, x, y, *, load="u/a"):
     return {
         "action_kind": "buffer_insert",
         "net_name": net_name,
-        "buffer_master_name": "BUFX1H7R",
+        "buffer_master_name": "BUFX1_9TSVT",
         "candidate_location_x_dbu": x,
         "candidate_location_y_dbu": y,
         "downstream_pin_names": [load],

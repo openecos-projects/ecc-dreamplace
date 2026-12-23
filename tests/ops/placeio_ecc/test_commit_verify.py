@@ -63,7 +63,7 @@ def _action(index):
         "action_kind": "buffer_insert",
         "probe_id": index,
         "net_name": f"net{index}",
-        "buffer_master_name": "BUFX1H7R",
+        "buffer_master_name": "BUFX1_9TSVT",
         "candidate_location_x_dbu": 100 * index,
         "candidate_location_y_dbu": 100 * index,
         "downstream_pin_names": [f"u{index}/a"],

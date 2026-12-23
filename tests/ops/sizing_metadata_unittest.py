@@ -101,12 +101,12 @@ class SizingMetadataTest(unittest.TestCase):
         db = MacroPlaceDB.__new__(MacroPlaceDB)
         names, numeric = db._normalize_flat_libcell_limit_info(
             [
-                ["AND2X1H7R", 4, 3],
-                ["INVX1H7L", 2, 2],
+                ["AND2X1_9TSVT", 4, 3],
+                ["INVX1_9TLVT", 2, 2],
             ]
         )
 
-        self.assertEqual(names.tolist(), [b"AND2X1H7R", b"INVX1H7L"])
+        self.assertEqual(names.tolist(), [b"AND2X1_9TSVT", b"INVX1_9TLVT"])
         np.testing.assert_array_equal(
             numeric,
             np.array(

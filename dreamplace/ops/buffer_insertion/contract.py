@@ -333,9 +333,6 @@ class BufferFamilyContract:
             if self.candidate_drive_type_mode == FAST_BUFFERS_MODE:
                 master_names = fast_buffer_master_names(self.metadata)
             elif self.drive_strength_table:
-                import json
-                from pathlib import Path
-
                 payload = json.loads(Path(self.drive_strength_table).read_text())
                 master_names = [row["master_name"] for row in payload["buffers"]]
             else:
@@ -344,7 +341,10 @@ class BufferFamilyContract:
                 master_names = resolve_drive_type_masters_for_library(
                     _as_list(getattr(self.metadata, "flat_libcell_names", []))
                 )
-            legal_table, typed_reasons = self._typed_legal_table(master_names)
+            if master_names or self.drive_strength_table:
+                legal_table, typed_reasons = self._typed_legal_table(master_names)
+            else:
+                legal_table, typed_reasons = None, ["missing_configured_drive_strength_table"]
             unsupported_reasons = list(typed_reasons)
             if legal_table is not None:
                 unsupported_reasons.extend(self._basic_reasons(legal_table))

@@ -17,7 +17,7 @@ from dreamplace.Params import Params
 from dreamplace.PlaceObj import PlaceObj
 from dreamplace.Placer import PlacementEngine
 from gr_sizing_clock_gradient import check_clock_gradient
-from gr_sizing_fixture import make_fixture
+from gr_sizing_fixture import liberty_paths, make_fixture
 
 from chipcompiler.data import PDK, EccData, EccStep, OriginDesign, StepEnum, Workspace
 from chipcompiler.tools.ecc.module import ECCToolsModule
@@ -35,12 +35,19 @@ def run(output, phase):
     params = Params()
     params.fromJson(
         json.loads(
-            (root / "chipcompiler/tools/ecc_dreamplace/configs/dreamplace_ecc.json").read_text()
+            (root / "chipcompiler/tools/ecc_dreamplace/configs/defaults/dreamplace_ecc.json").read_text()
         )
     )
     params.fromJson(
         {
             "flow_kind": phase,
+            "timing_opt_enabled": 0,
+            "diff_timing_driven_placement": 0,
+            "routability_opt_flag": 0,
+            "l_shape_routability_flag": 0,
+            "adjust_gpugr_area_flag": 0,
+            "timing_action_gradient_mode": "off",
+            "diff_sizing_terminal_gr_sta_enabled": 1,
             "timing_surrogate_mode": "mixed",
             "timing_rc_mode": "gr",
             "place_io_engine": "ecc",
@@ -53,13 +60,13 @@ def run(output, phase):
             "num_threads": 2,
             "num_bins_x": 8,
             "num_bins_y": 8,
-            "cell_padding_x": 0,
+            "cell_padding_sites": 0,
             "result_dir": str(output / "result"),
             "def_input": str(fixture / "fixture.def"),
             "verilog_input": str(fixture / "fixture.v"),
             "lef_input": [str(fixture / "fixture.lef")],
             "design_inputs": {
-                "lib": [str(fixture / "fixture.lib")],
+                "lib": [str(path) for path in liberty_paths(fixture)],
                 "sdc": str(fixture / "fixture.sdc"),
                 "work_dir": str(output / "native_sta"),
             },
@@ -79,7 +86,7 @@ def run(output, phase):
         pdk=PDK(
             name="gr_fixture",
             tech=fixture / "fixture.lef",
-            libs=[fixture / "fixture.lib"],
+            libs=liberty_paths(fixture),
             sdc=fixture / "fixture.sdc",
         ),
         config={"dreamplace": config_path},
@@ -173,16 +180,16 @@ def run(output, phase):
             before, after = (state["masters"] for state in native_states)
             changed = {name: value for name, value in after.items() if value != before[name]}
             assert changed and any("DFF" in value[0] for value in changed.values())
-            assert any("H7L" in value[0] for value in changed.values())
+            assert any("_9TLVT" in value[0] for value in changed.values())
             def_text = Path(result["gr_sizing"]["def"]).read_text()
             verilog = Path(result["gr_sizing"]["verilog"]).read_text()
             for name, (master, width, height) in after.items():
                 assert f"- {name} {master}" in def_text, (name, master)
                 assert master in verilog
-                assert width == int(master.split("X")[1][0]) and height == 1.0
+                assert width == int(master.split("X")[1][0]) and height == 1.0, (master, width, height)
             assert native_states[0]["pin_offsets"] != native_states[1]["pin_offsets"]
             for name, (_, width, _) in changed.items():
-                pin = f"{name}:Q" if name == "launch" else f"{name}:Y"
+                pin = f"{name}:Q" if name in {"launch", "capture"} else f"{name}:Y"
                 lx, _, hx, _ = route_shapes[1][pin]
                 assert hx - lx == width * 1000
                 assert route_shapes[0][pin] != route_shapes[1][pin]

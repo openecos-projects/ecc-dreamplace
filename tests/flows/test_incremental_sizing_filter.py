@@ -12,7 +12,7 @@ from dreamplace.flows.discrete.sizing_filter import IncrementalSizingGate
 from dreamplace.ops.steiner_topo.steiner_topo import SteinerTopo
 from dreamplace.Params import Params
 from dreamplace.Placer import PlacementEngine
-from gr_sizing_fixture import make_fixture
+from gr_sizing_fixture import liberty_paths, make_fixture
 
 from chipcompiler.data import PDK, EccData, EccStep, OriginDesign, StepEnum, Workspace
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
@@ -166,7 +166,7 @@ def test_native_diff_sizing_incremental_commit_matches_placeobj_loss(tmp_path, t
     base_cfg = json.loads(
         (
             repo_root
-            / "chipcompiler/tools/ecc_dreamplace/configs/dreamplace_ecc.json"
+            / "chipcompiler/tools/ecc_dreamplace/configs/defaults/dreamplace_ecc.json"
         ).read_text()
     )
     base_cfg.update(
@@ -186,19 +186,21 @@ def test_native_diff_sizing_incremental_commit_matches_placeobj_loss(tmp_path, t
             "num_threads": 2,
             "num_bins_x": 8,
             "num_bins_y": 8,
-            "cell_padding_x": 0,
+            "cell_padding_sites": 0,
             "result_dir": str(tmp_path / "result"),
             "def_input": str(fixture / "fixture.def"),
             "verilog_input": str(fixture / "fixture.v"),
             "lef_input": [str(fixture / "fixture.lef")],
             "design_inputs": {
-                "lib": [str(fixture / "fixture.lib")],
+                "lib": [str(path) for path in liberty_paths(fixture)],
                 "sdc": str(fixture / "fixture.sdc"),
                 "work_dir": str(tmp_path / "native_sta"),
             },
         }
     )
-    config_path = tmp_path / "dreamplace.json"
+    step_dir = tmp_path / StepEnum.DIFF_SIZING.value
+    config_path = step_dir / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True)
     config_path.write_text(json.dumps(base_cfg))
     workspace = Workspace(
         directory=tmp_path,
@@ -206,14 +208,15 @@ def test_native_diff_sizing_incremental_commit_matches_placeobj_loss(tmp_path, t
         pdk=PDK(
             name="gr_fixture",
             tech=fixture / "fixture.lef",
-            libs=[fixture / "fixture.lib"],
+            libs=liberty_paths(fixture),
             sdc=fixture / "fixture.sdc",
         ),
         config={"dreamplace": config_path},
     )
     step = EccStep(
-        name=StepEnum.PLACEMENT.value,
-        data=EccData(steps={StepEnum.PLACEMENT.value: tmp_path / "result"}),
+        name=StepEnum.DIFF_SIZING.value,
+        directory=step_dir,
+        data=EccData(steps={StepEnum.DIFF_SIZING.value: tmp_path / "result"}),
     )
     wrapper = DreamplaceModule(
         workspace,
@@ -282,34 +285,8 @@ def test_native_diff_sizing_incremental_commit_matches_placeobj_loss(tmp_path, t
 def test_native_spef_diff_sizing_uses_propagated_post_cts_sta_and_matches_placeobj(tmp_path):
     """Verify post-route .spef.gz diff_sizing feeds post_CTS SDC + SPEF STA and keeps parity."""
     repo_root = Path(__file__).resolve().parents[5]
-    fixture = make_fixture(tmp_path / "inputs")
-
-    # Give H7L distinct leakage (so VT classification separates R vs L) and give DFFX1H7R/L
-    # distinct setup constraints (80ps vs 10ps) so swapping capture FF changes check_arcs_ by 70ps!
-    lib_path = fixture / "fixture.lib"
-    lib_text = lib_path.read_text(encoding="utf-8")
-    old_check = (
-        'rise_constraint(check) {values("0.01, 0.02", "0.02, 0.03");} '
-        'fall_constraint(check) {values("0.01, 0.02", "0.02, 0.03");}'
-    )
-    r_check = (
-        'rise_constraint(check) {values("0.08, 0.10", "0.10, 0.12");} '
-        'fall_constraint(check) {values("0.08, 0.10", "0.10, 0.12");}'
-    )
-    for name, leak in (("BUFX1H7L", 1.5), ("BUFX2H7L", 3.0), ("DFFX1H7L", 1.5), ("DFFX2H7L", 3.0)):
-        size = 1 if "X1" in name else 2
-        lib_text = lib_text.replace(
-            f"cell({name}) {{area: {size}; cell_leakage_power: {size};",
-            f"cell({name}) {{area: {size}; cell_leakage_power: {leak};",
-        )
-    dff_r_body = lib_text.split("cell(DFFX1H7R) {")[1].split("cell(DFFX1H7L)")[0]
-    lib_path.write_text(
-        lib_text.replace(
-            f"cell(DFFX1H7R) {{{dff_r_body}",
-            f"cell(DFFX1H7R) {{{dff_r_body.replace(old_check, r_check)}",
-        ),
-        encoding="utf-8",
-    )
+    # The SVT capture flop has an 80 ps setup constraint, its LVT peer only 10 ps.
+    fixture = make_fixture(tmp_path / "inputs", slow_svt_setup=True)
 
     # Add a virtual I/O clock so complete STA compiles Schema 3 SparseTimingView.
     (fixture / "fixture.sdc").write_text(
@@ -412,7 +389,7 @@ out O
         stream.write(spef_text)
 
     base_cfg = json.loads(
-        (repo_root / "chipcompiler/tools/ecc_dreamplace/configs/dreamplace_ecc.json").read_text()
+        (repo_root / "chipcompiler/tools/ecc_dreamplace/configs/defaults/dreamplace_ecc.json").read_text()
     )
     base_cfg.update(
         {
@@ -427,14 +404,16 @@ out O
             "num_threads": 2,
             "num_bins_x": 8,
             "num_bins_y": 8,
-            "cell_padding_x": 0,
+            "cell_padding_sites": 0,
             "result_dir": str(tmp_path / "result"),
             "def_input": str(fixture / "fixture.def"),
             "verilog_input": str(fixture / "fixture.v"),
             "lef_input": [str(fixture / "fixture.lef")],
         }
     )
-    config_path = tmp_path / "dreamplace.json"
+    step_dir = tmp_path / StepEnum.DIFF_SIZING.value
+    config_path = step_dir / "config" / "dreamplace_ecc.json"
+    config_path.parent.mkdir(parents=True)
     config_path.write_text(json.dumps(base_cfg))
     (tmp_path / "origin").mkdir()
     workspace = Workspace(
@@ -443,7 +422,7 @@ out O
         pdk=PDK(
             name="gr_fixture",
             tech=fixture / "fixture.lef",
-            libs=[lib_path],
+            libs=liberty_paths(fixture),
             sdc=fixture / "fixture.sdc",
         ),
         config={"dreamplace": config_path},
@@ -451,6 +430,7 @@ out O
     generate_timing_scripts(workspace)
     step = EccStep(
         name=StepEnum.DIFF_SIZING.value,
+        directory=step_dir,
         data=EccData(steps={StepEnum.DIFF_SIZING.value: tmp_path / "result"}),
     )
     wrapper = DreamplaceModule(

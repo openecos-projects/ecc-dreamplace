@@ -154,7 +154,7 @@ def audit(args):
                 np.asarray(parsed_pins[stage_id][pin][1:3]) - native_center
             ).tolist()
     inserted, = sorted(set(parsed_nodes[2]) - set(parsed_nodes[1]))
-    assert parsed_nodes[2][inserted][0] == "BUFX3H7L"
+    assert parsed_nodes[2][inserted][0] == manifest["profile"]["buffer_larger"]
     result = {
         "passed": True, "backend": report["backend"], "stages": stages,
         "changed_master": changed, "changed_pin_geometry": geometry_changes,

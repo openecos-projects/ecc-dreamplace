@@ -1,6 +1,6 @@
 """Typed candidate drive types taken from the OpenROAD-style fast buffer list.
 
-``four_strength_table`` fixes the candidate masters to BUFX8/12/16/20H7L.  The
+``four_strength_table`` reads candidate masters from the configured table. The
 ``fast_buffers`` mode instead uses the masters that the rebuffer
 characterization (``findBuffers``/``findFastBuffers``) selects from Liberty,
 which includes the small single-sink isolation buffers that repair uses most.
@@ -40,9 +40,8 @@ def fast_buffers(pydb):
 def fast_buffer_master_names(pydb):
     """Return the candidate masters for ``pydb`` in characterization order.
 
-    Delay cells (intrinsic delay above twice the fastest buffer's) are left
-    out: on BM64 the gradient picked DLY1X6H7L for a third of all actions,
-    mostly to fix slew, and WNS ended 65 ps worse than without it.
+    Exclude delay cells with more than twice the intrinsic delay of the fastest
+    buffer. Using them for slew repair can degrade worst negative slack.
     """
 
     rows = fast_buffers(pydb)

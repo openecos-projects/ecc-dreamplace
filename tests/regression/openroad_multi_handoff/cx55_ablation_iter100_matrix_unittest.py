@@ -3,6 +3,7 @@ import sys
 import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -11,6 +12,23 @@ sys.path.pop()
 
 
 class Cx55AblationIter100MatrixHelperTest(unittest.TestCase):
+    def test_ics55_paths_follow_the_configured_v2_pdk_and_design_roots(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pdk = Path(tmpdir) / "pdk"
+            pdk.mkdir()
+            (pdk / "VERSION").write_text("ics55-v2\n", encoding="utf-8")
+            roots = {
+                "ECC_PDK_ROOT": str(pdk),
+                "ECC_ICS55_BASELINE_ROOT": tmpdir,
+            }
+            with patch.dict(os.environ, roots):
+                self.assertEqual(
+                    matrix.ics55_tech_lef(), pdk / "prtech" / "techLEF" / "N551P6M_ecos.lef"
+                )
+                self.assertEqual(
+                    matrix.design_workspace("APU"), os.path.join(tmpdir, "APU", "workspace")
+                )
+
     def test_stdout_stderr_tee_can_disable_terminal_mirroring(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             log_path = os.path.join(tmpdir, "run.log")

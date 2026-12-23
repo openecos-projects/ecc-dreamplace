@@ -8,11 +8,6 @@ from pathlib import Path
 
 
 THIS_DIR = Path(__file__).resolve().parent
-PROJECT_ROOT = THIS_DIR.parents[2]
-DEFAULT_BASE_TECH_LEF = Path(
-    "/nfs/share/home/qiming/icsprout55-pdk/prtech/techLEF/N551P6M.lef"
-)
-DEFAULT_CAP_SOURCE_LEF = Path("/nfs/share/home/qiming/0924/N551P6M_cmax.lef")
 DEFAULT_MERGED_TECH_LEF = (
     THIS_DIR / "artifacts" / "tech_lef" / "N551P6M_with_cmax_cap.lef"
 )
@@ -183,6 +178,7 @@ def run_attempt(matrix, margin_state, args, margin, suppressed_log):
                 target_iter=args.target_iter,
                 trigger_period=args.trigger_period,
                 plot_interval=args.plot_interval,
+                tech_lef=args.merged_tech_lef,
             )
 
 
@@ -201,9 +197,9 @@ def main(argv=None):
         default="added-buffer",
     )
     parser.add_argument("--artifact-base", type=Path, default=DEFAULT_ARTIFACT_BASE)
-    parser.add_argument("--base-tech-lef", type=Path, default=DEFAULT_BASE_TECH_LEF)
-    parser.add_argument("--cap-source-lef", type=Path, default=DEFAULT_CAP_SOURCE_LEF)
-    parser.add_argument("--merged-tech-lef", type=Path, default=DEFAULT_MERGED_TECH_LEF)
+    parser.add_argument("--base-tech-lef", type=Path)
+    parser.add_argument("--cap-source-lef", type=Path)
+    parser.add_argument("--merged-tech-lef", type=Path)
     parser.add_argument("--skip-merged-lef-generation", action="store_true")
     parser.add_argument("--no-probe-high-first", action="store_true")
     args = parser.parse_args(argv)
@@ -216,10 +212,14 @@ def main(argv=None):
         raise RuntimeError("--plot-interval must be positive")
 
     args.artifact_base.mkdir(parents=True, exist_ok=True)
-    if not args.skip_merged_lef_generation:
+    matrix = load_matrix_runner()
+    if args.skip_merged_lef_generation:
+        args.merged_tech_lef = args.merged_tech_lef or DEFAULT_MERGED_TECH_LEF
+    elif args.base_tech_lef or args.cap_source_lef or args.merged_tech_lef:
+        args.merged_tech_lef = args.merged_tech_lef or DEFAULT_MERGED_TECH_LEF
         inserted = write_merged_tech_lef(
-            args.base_tech_lef,
-            args.cap_source_lef,
+            args.base_tech_lef or matrix.ics55_tech_lef().with_name("N551P6M.lef"),
+            args.cap_source_lef or matrix.ics55_tech_lef(),
             args.merged_tech_lef,
         )
         print(
@@ -227,10 +227,10 @@ def main(argv=None):
             % (args.merged_tech_lef, ",".join(inserted))
         )
     else:
-        print("merged_lef=%s generation=skipped" % args.merged_tech_lef)
+        # The standard ICS55 v2 technology LEF already includes wire capacitances.
+        args.merged_tech_lef = matrix.ics55_tech_lef()
 
-    matrix = load_matrix_runner()
-    matrix.TECH_LEF = str(args.merged_tech_lef)
+    print("tech_lef=%s" % args.merged_tech_lef)
     margin_state = {"margin": None}
     install_margin_command_patch(matrix, margin_state)
 

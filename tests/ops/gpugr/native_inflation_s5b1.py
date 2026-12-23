@@ -23,7 +23,7 @@ def run(args):
     overrides = {
         "flow_kind": "placement", "timing_opt_enabled": 1,
         "global_place_flag": 1, "legalize_flag": 0, "detailed_place_flag": 0,
-        "buffering_fixed_buffer_master": "BUFX4H7L", "random_center_init_flag": 0,
+        "buffering_fixed_buffer_master": "BUFX4_9TLVT", "random_center_init_flag": 0,
         "num_bins_x": 32, "num_bins_y": 32, "stop_overflow": 0.,
         "placement_initial_learning_rate_max": .1,
         "gpugr_bottom_routing_layer": "MET2", "gpugr_top_routing_layer": "MET3",

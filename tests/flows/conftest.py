@@ -178,6 +178,7 @@ def ecc_schema3_carrier_harness():
             write_case_drive_type_table,
         )
 
+        masters = ("BUFX8_9TLVT", "BUFX12_9TLVT", "BUFX16_9TLVT", "BUFX24_9TLVT")
         library = {
             idx: {
                 "cell_id": idx % 2,
@@ -186,20 +187,14 @@ def ecc_schema3_carrier_harness():
                 "delay": 10.0,
                 "output_slew": 10.0,
             }
-            for idx, name in enumerate(
-                ("BUFX8H7L", "BUFX12H7L", "BUFX16H7L", "BUFX20H7L")
-            )
+            for idx, name in enumerate(masters)
         }
         return write_case_drive_type_table(
             tmp_dir / "drive_strength.json",
             buffer_library=library,
             drive_strengths=[
                 {"master": name, "strength": strength}
-                for name, strength in zip(
-                    ("BUFX8H7L", "BUFX12H7L", "BUFX16H7L", "BUFX20H7L"),
-                    (8.0, 12.0, 16.0, 20.0),
-                    strict=True,
-                )
+                for name, strength in zip(masters, (8, 12, 16, 24), strict=True)
             ],
         )
 

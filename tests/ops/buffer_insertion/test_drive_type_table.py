@@ -4,8 +4,11 @@ import pytest
 import torch
 
 from dreamplace.ops.buffer_insertion.drive_type_table import (
+    ASAP7_DRIVE_TYPE_MASTERS,
     DRIVE_TYPE_TABLE_SCHEMA,
+    build_drive_strength_table,
     load_drive_type_table,
+    resolve_drive_type_masters_for_library,
     write_case_drive_type_table,
 )
 from dreamplace.ops.buffer_insertion.optimization_state import (
@@ -233,12 +236,22 @@ def test_typed_projection_forwards_selected_master_to_coordinate_commit(tmp_path
     assert bridge.actions[0][0]["buffer_master_id"] == 103
 
 
-def test_build_and_load_asap7_drive_type_table(tmp_path):
-    from dreamplace.ops.buffer_insertion.drive_type_table import (
-        ASAP7_DRIVE_TYPE_MASTERS,
-        build_drive_strength_table,
+def test_ics55_uses_the_configured_drive_table_in_profile_order(tmp_path):
+    strengths = [DRIVE_STRENGTHS[0], DRIVE_STRENGTHS[-1]]
+    payload = build_drive_strength_table(
+        "ics55", EXPECTED_DRIVE_TYPE_MASTERS, "case-pdk.json", drive_strengths=strengths
     )
+    path = tmp_path / "drive.json"
+    path.write_text(json.dumps(payload))
 
+    table = load_drive_type_table(path, buffer_library=_buffer_library())
+
+    assert table.master_names == ("BUFX8_9TLVT", "BUFX24_9TLVT")
+    assert tuple(entry.drive_strength for entry in table.entries) == (8.0, 24.0)
+    assert table.bsu_indices == (0, 3)
+
+
+def test_build_and_load_asap7_drive_type_table(tmp_path):
     payload = build_drive_strength_table(
         "asap7", list(ASAP7_DRIVE_TYPE_MASTERS), "/tmp/asap7"
     )
@@ -256,6 +269,7 @@ def test_build_and_load_asap7_drive_type_table(tmp_path):
     table = load_drive_type_table(path, buffer_library=library)
 
     assert table.master_names == ASAP7_DRIVE_TYPE_MASTERS
+    assert resolve_drive_type_masters_for_library(table.master_names) == table.master_names
 
 
 def test_custom_two_strength_table_drives_dynamic_candidate_shape(tmp_path):

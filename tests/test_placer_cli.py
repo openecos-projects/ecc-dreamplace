@@ -430,12 +430,12 @@ def test_segment_count_direct_profile_allows_explicit_buffer_master(tmp_path):
             "--joint-quality-profile",
             "segment_count_direct_joint_v1",
             "--buffering-fixed-buffer-master",
-            "BUFX4H7H",
+            "BUFX4_9THVT",
         ]
     )
     params, _ = placer_cli.build_effective_params_from_args(args)
 
-    assert params.buffering_fixed_buffer_master == "BUFX4H7H"
+    assert params.buffering_fixed_buffer_master == "BUFX4_9THVT"
     assert params.buffering_fixed_bsu_index is None
 
 

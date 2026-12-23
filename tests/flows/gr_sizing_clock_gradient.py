@@ -33,8 +33,8 @@ def check_clock_gradient(model):
     assert probabilities.shape[1] == 2
     cell_names = names(db.flat_libcell_names)
     vt_codes = {
-        suffix: int(db.flat_libcell_info[cell_names.index(f"DFFX1H7{suffix}"), 3])
-        for suffix in ("R", "L")
+        suffix: int(db.flat_libcell_info[cell_names.index(f"DFFQX1_9T{suffix}"), 3])
+        for suffix in ("SVT", "LVT")
     }
     assert set(vt_codes.values()) == {0, 1}
     original_size, original_vt = timing.size_var_getter, timing.vt_var_getter
@@ -56,9 +56,9 @@ def check_clock_gradient(model):
         gradient = torch.autograd.grad(delay, values)[0]
         assert torch.isfinite(delay) and bool(torch.isfinite(gradient).all())
         assert gradient[0] < 0
-        # Slot order is exported metadata. R is slower than L in this fixture;
+        # Slot order is exported metadata. SVT is slower than LVT in this fixture;
         # increasing probability of slot 1 has the corresponding signed effect.
-        assert gradient[1] * (1 if vt_codes["R"] == 1 else -1) > 0, gradient
+        assert gradient[1] * (1 if vt_codes["SVT"] == 1 else -1) > 0, gradient
         fd = []
         for index in range(2):
             plus, minus = values.detach().clone(), values.detach().clone()

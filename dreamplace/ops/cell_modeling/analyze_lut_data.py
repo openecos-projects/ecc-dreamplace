@@ -515,11 +515,11 @@ def analyze_lut_data(csv_path="lut_data.csv", output_excel="lut_analysis.xlsx"):
     print(f"Reading {csv_path}...")
     df = pd.read_csv(csv_path)
     
-    # 提取 VT (假设 VT 是 cell_name 的最后一个字符，根据你的数据调整)
-    # 例如 AND2X1H7R -> R (或 H7R? 视你的命名规则而定)
-    # 这里简单取最后一个字符作为 VT 标识
+    # 优先使用显式 VT 列。ICS55 9T 的三类单元均以 T 结尾，需要保留完整阈值标识。
     if 'VT' not in df.columns:
-        df['VT'] = df['cell_name'].str[-1]
+        df['VT'] = df['cell_name'].str.extract(
+            r'_(?:9T)?([HSLR]VT|[HRL])$', expand=False
+        ).fillna('N/A')
 
     # 解析列表列
     print("Parsing array columns...")

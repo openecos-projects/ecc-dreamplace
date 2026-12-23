@@ -1,6 +1,6 @@
 """Native three-cell reconvergence, four action partials and fresh OpenSTA.
 
-The base manifest supplies the frozen CX55 technology/LEF/Liberty files.
+The base manifest supplies the frozen ICS55 v2 technology/LEF/Liberty files.
 This diagnostic creates its own DEF, Verilog and SDC; it never rewrites the
 base design. Wire RC is zero and Liberty/SDC pin loads remain live.
 """
@@ -25,9 +25,9 @@ def fixture(args):
     base = json.loads(args.base_manifest.read_text())
     (root / "design.v").write_text("""module through_case(input in, output out);
 wire hit, bypass;
-BUFX2H7R a (.A(in), .Y(hit));
-BUFX4H7R b (.A(in), .Y(bypass));
-XOR2X1H7R merge (.A(hit), .B(bypass), .Y(out));
+BUFX2_9TSVT a (.A(in), .Y(hit));
+BUFX4_9TSVT b (.A(in), .Y(bypass));
+XOR2X1_9TSVT merge (.A(hit), .B(bypass), .Y(out));
 endmodule
 """)
     (root / "design.def").write_text("""VERSION 5.8 ;
@@ -36,17 +36,17 @@ BUSBITCHARS "[]" ;
 DESIGN through_case ;
 UNITS DISTANCE MICRONS 1000 ;
 DIEAREA ( 0 0 ) ( 30000 6000 ) ;
-ROW ROW_0 core7 1000 1000 N DO 140 BY 1 STEP 200 0 ;
+ROW ROW_0 SC9T_site 1000 1000 N DO 140 BY 1 STEP 200 0 ;
 COMPONENTS 3 ;
-- a BUFX2H7R + PLACED ( 2000 1000 ) N ;
-- b BUFX4H7R + PLACED ( 6000 1000 ) N ;
-- merge XOR2X1H7R + PLACED ( 12000 1000 ) N ;
+- a BUFX2_9TSVT + PLACED ( 2000 1000 ) N ;
+- b BUFX4_9TSVT + PLACED ( 6000 1000 ) N ;
+- merge XOR2X1_9TSVT + PLACED ( 12000 1000 ) N ;
 END COMPONENTS
 PINS 2 ;
 - in + NET input + DIRECTION INPUT + USE SIGNAL
-  + LAYER M3 ( -50 -50 ) ( 50 50 ) + FIXED ( 0 1400 ) N ;
+  + LAYER MET3 ( -50 -50 ) ( 50 50 ) + FIXED ( 0 1400 ) N ;
 - out + NET output + DIRECTION OUTPUT + USE SIGNAL
-  + LAYER M3 ( -50 -50 ) ( 50 50 ) + FIXED ( 30000 1400 ) N ;
+  + LAYER MET3 ( -50 -50 ) ( 50 50 ) + FIXED ( 30000 1400 ) N ;
 END PINS
 NETS 4 ;
 - input ( PIN in ) ( a A ) ( b A ) ;

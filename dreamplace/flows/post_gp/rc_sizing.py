@@ -12,9 +12,11 @@ import re
 import time
 from dataclasses import dataclass, replace
 from pathlib import Path
+
 import numpy as np
 import torch
-from dreamplace.ops.buffer_insertion.net_eligibility import clock_net_ids
+
+from dreamplace.ops.buffer_insertion.net_eligibility import bidirectional_port_nets, clock_net_ids
 from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR
 from dreamplace.ops.gr_parasitics.gr_parasitics import GRParasiticsOp
 from dreamplace.ops.gr_parasitics.rc_parameters import RCParameters
@@ -23,7 +25,6 @@ from dreamplace.ops.routability.gpugr_context import (
     compute_route_grid_like_xplace,
     keep_gpugr_temp_def,
 )
-
 
 __all__ = [
     "prepare_spef_sizing",
@@ -191,6 +192,10 @@ def prepare_gr_sizing(params, placedb):
     routing_seconds = time.perf_counter() - started
     pack = routed["timing_route_pack"]
     mapping = build_signal_pin_mapping(params, placedb)
+    # A frozen GR tree has one root. Neither direction of an INOUT net
+    # represents both timing roles, regardless of the first exported arc.
+    bidirectional = bidirectional_port_nets(placedb)
+    mapping.eligible_nets[list(bidirectional)] = False
     identity = RouteIdentity(
         _file_hash(params.def_input),
         compute_placedb_geometry_sha256(placedb),
@@ -239,6 +244,9 @@ def prepare_gr_sizing(params, placedb):
         "covered_pins": tree.valid_pin_ids.numel(),
         "eligible_nets": tree.net_ids.numel(),
         "filtered_nets": tree.filtered_net_count,
+        "bidirectional_port_nets": sorted(
+            name for name, index in mapping.net_names.items() if index in bidirectional
+        ),
         "wire_cap_pf": float(tree.wire_cap.sum()),
         "parser_cache_hit": bool(routed["metrics"]["parser_cache_hit"]),
         "threads": params.num_threads,

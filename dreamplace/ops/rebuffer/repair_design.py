@@ -7,6 +7,8 @@ PyPlaceDB/Liberty/STA arrays and maps native ids back to ECC names.
 
 from __future__ import annotations
 
+from dreamplace.ops.buffer_insertion.net_eligibility import bidirectional_port_nets
+
 from .characterization import characterize_buffers_from_pydb
 from .liberty import build_liberty_view_from_pydb
 from .payloads import steiner_payload, timing_payload
@@ -132,6 +134,13 @@ def plan_repair_design_from_pydb(pydb, timing_model=None, *, config=None):
             "actions": [],
             "resizes": [],
         }
+    # A repeater between a tri-state driver and its port destroys high-Z.
+    # Hide these roots only from the single-driver repair planner.
+    protected = bidirectional_port_nets(pydb)
+    if protected:
+        drivers = design["net2driver_pin_map"].copy()
+        drivers[list(protected)] = -1
+        design["net2driver_pin_map"] = drivers
     merged_config = dict(DEFAULT_CONFIG)
     merged_config.update(config or {})
     explicit_target_selection = (

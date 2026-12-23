@@ -9,11 +9,21 @@ import torch
 from dreamplace.flows.post_gp import rc_sizing as gr_sizing
 
 
-@pytest.mark.parametrize("net_ids, filtered", [([0], 0), ([], 1)])
+@pytest.mark.parametrize(
+    "bidirectional, net_ids, filtered", [(False, [0], 0), (False, [], 1), (True, [], 1)]
+)
 @pytest.mark.parametrize("auto_adjust, expected_grid", [(0, (8, 8)), (1, (32, 16))])
 @pytest.mark.parametrize("backend, rrr_iters", [("cpu_pr_mt", 0), ("cpu_pr_maze", 3)])
 def test_prepare_reports_snapshot_eligibility(
-    tmp_path, monkeypatch, net_ids, filtered, auto_adjust, expected_grid, backend, rrr_iters
+    tmp_path,
+    monkeypatch,
+    bidirectional,
+    net_ids,
+    filtered,
+    auto_adjust,
+    expected_grid,
+    backend,
+    rrr_iters,
 ):
     monkeypatch.delenv("ECC_DREAMPLACE_KEEP_TEMP_DEF", raising=False)
     definition = tmp_path / "input.def"
@@ -32,9 +42,13 @@ def test_prepare_reports_snapshot_eligibility(
         dtype="float32",
     )
     placedb = SimpleNamespace(
-        pin_names=["U:Y", "V:A"],
+        pin_names=["U:Y", "PORT"],
         net_names=["N"],
-        node_names=["U", "V"],
+        node_names=["U", "PORT"],
+        num_terminal_NIs=1,
+        pin2node_map=np.array([0, 1]),
+        start_points=np.array([0, 1] if bidirectional else [0]),
+        end_points=np.array([0, 1]),
         pin2net_map=np.array([0, 0]),
         net2driver_pin_map=np.array([0]),
         num_bins_y=16,
@@ -80,11 +94,12 @@ def test_prepare_reports_snapshot_eligibility(
         "from_lefs",
         lambda *args: SimpleNamespace(sources=[], via_cap_model="fixture"),
     )
-    monkeypatch.setattr(
-        gr_sizing.GRParasiticsOp,
-        "prepare",
-        lambda *args, **kwargs: SimpleNamespace(snapshot=snapshot),
-    )
+
+    def prepare(pack, rc, mapping, identity, *, dtype):
+        assert mapping.eligible_nets.tolist() == [not bidirectional]
+        return SimpleNamespace(snapshot=snapshot)
+
+    monkeypatch.setattr(gr_sizing.GRParasiticsOp, "prepare", prepare)
     gr_sizing.prepare_gr_sizing(params, placedb)
     assert route_calls == [
         {
@@ -102,6 +117,7 @@ def test_prepare_reports_snapshot_eligibility(
         }
     ]
     report = placedb.gr_sizing.report
+    assert report["bidirectional_port_nets"] == (["N"] if bidirectional else [])
     assert json.loads((tmp_path / "gr_parasitics" / "snapshot.json").read_text()) == report
     assert {key: report[key] for key in ("eligible_nets", "filtered_nets", "covered_pins")} == {
         "eligible_nets": len(net_ids),

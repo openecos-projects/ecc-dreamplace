@@ -1,8 +1,12 @@
 from types import SimpleNamespace
+from unittest.mock import Mock
 from weakref import ref
 
+import numpy as np
 import pytest
-from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
+from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
+from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
+from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend, PlaceIOFunction
 
 
 class CountingPlaceDB(SimpleNamespace):
@@ -301,3 +305,132 @@ def test_buffer_names_skip_hidden_nets_and_vector_bases(backend):
     backend.pydb.nodes.extend(["source__buffer1[0]", b"source__buffer2[-1][0]"])
     row, = backend.buffer_actions([buffer_action("BUF", 0, "u/A")])
     assert (row["instance_name"], row["net_name"]) == ("buffer_coord2", "source__buffer3")
+
+
+@pytest.fixture
+def live_backend(backend):
+    backend.session = Mock()
+    backend.session.apply_buffer_actions.return_value = 1
+    backend.session.remove_buffer_actions.return_value = 1
+    backend.timing_enabled = True
+    backend._timing_carrier_dirty = False
+    backend.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
+    backend.pydb = ColumnarPlaceTable(
+        backend.pydb,
+        SimpleNamespace(
+            flat_libarc_source_ports=["A"], flat_libarc_sink_ports=["Y"],
+            flat_libarc_info_indices=np.array([[0, 0]]),
+        ),
+        backend,
+    )
+    return backend
+
+
+@pytest.mark.parametrize("count", [0, 1])
+def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
+    raw = live_backend
+    raw.session.remove_buffer_actions.return_value = count
+    actions = [{"action_kind": "buffer_remove", "instance_name": "u/buf"}]
+    result = PlaceIOFunction.apply_buffer_actions(raw, actions, _action_digest(actions))
+    raw.session.remove_buffer_actions.assert_called_once_with(["u/buf"])
+    raw.session.apply_buffer_actions.assert_not_called()
+    assert result["ok"] and result["status"] == ("accepted" if count else "skipped")
+    assert result["removed_count"] == count
+    assert result["accepted_count"] == result["failed_count"] == result["rejected_count"] == 0
+    assert result["removed_buffer_instance_names"] == ["u/buf"]
+    assert result["committed_buffer_instance_names"] == []
+    assert result["topology_mutated"] == result["requires_refresh"] == bool(count)
+    assert raw.pydb.native_state_dirty == bool(count)
+
+
+@pytest.mark.parametrize("name", [None, 42, False, "", "  \t"])
+def test_remove_rejects_invalid_name_before_mutating_batch(live_backend, name):
+    actions = [
+        {"action_kind": "buffer_remove", "instance_name": value}
+        for value in ("valid", name)
+    ]
+    result = PlaceIOFunction.apply_buffer_actions(live_backend, actions, _action_digest(actions))
+    assert result["status"] == "rejected"
+    assert result["rejected_count"] == 2
+    live_backend.session.remove_buffer_actions.assert_not_called()
+    assert not live_backend.pydb.native_state_dirty
+
+
+@pytest.mark.parametrize("case", ["empty", "mixed", "unknown", "tampered", "missing_name"])
+def test_buffer_batch_preflight_does_not_mutate(live_backend, case):
+    remove = {"action_kind": "buffer_remove", "instance_name": "u/buf"}
+    actions = {
+        "empty": [],
+        "mixed": [remove, buffer_action("BUF", 0, "u/A")],
+        "unknown": [{"action_kind": "other"}],
+        "tampered": [remove],
+        "missing_name": [{"action_kind": "buffer_remove"}],
+    }[case]
+    digest = "wrong" if case == "tampered" else _action_digest(actions)
+    result = PlaceIOFunction.apply_buffer_actions(live_backend, actions, digest)
+    assert result["status"] == ("skipped" if not actions else "rejected")
+    assert result["ok"] == (not actions)
+    assert result["removed_count"] == result["accepted_count"] == 0
+    assert not live_backend.pydb.native_state_dirty
+    assert not live_backend.session.mock_calls
+
+
+@pytest.mark.parametrize("mode", ["python_carrier", "incremental_sizing", "bogus", "topo"])
+def test_direct_buffer_commit_rejects_bad_mode_before_any_write(live_backend, mode):
+    from dreamplace.flows.discrete.buffer_commit import commit_buffer_request_to_ecc
+    from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend
+
+    owner = SimpleNamespace(sync_native_sizing=Mock())
+    placedb = SimpleNamespace(rawdb=live_backend, backend_caps={"backend": "eccdb"})
+    actions = [buffer_action("BUF", 0, "u/A")]
+    request = SimpleNamespace(
+        actions=actions, action_digest=_action_digest(actions), commit_enabled=True, refresh_mode=mode
+    )
+    with pytest.raises(ValueError, match="EccDB"):
+        commit_buffer_request_to_ecc(owner, placedb, SimpleNamespace(), request)
+    with pytest.raises(ValueError, match="EccDB"):
+        ECCBufferMutationBackend(placedb, placedb.backend_caps).commit_buffers(request)
+    owner.sync_native_sizing.assert_not_called()
+    assert not live_backend.session.mock_calls
+
+
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_direct_eccdb_projection_and_commit_rebuild_topology(live_backend, engine):
+    import torch
+    from dreamplace.flows.discrete.buffer_commit import (
+        commit_buffer_request_to_ecc, project_window_buffer_request,
+    )
+
+    params = SimpleNamespace(place_io_engine=engine)
+    placedb = SimpleNamespace(
+        rawdb=live_backend, backend_caps={"backend": engine},
+        refresh_from_ecc_backend=Mock(return_value={"status": "ok"}),
+    )
+    actions = [buffer_action("BUF", 0, "u/A")]
+    lane = Mock()
+    lane._current_state.return_value = SimpleNamespace(activation_param=torch.ones(1))
+    lane.project.return_value = SimpleNamespace(projected_buffer_count=1)
+    lane.build_commit_request.side_effect = lambda projection, **kwargs: SimpleNamespace(
+        actions=actions, action_digest=_action_digest(actions), committed_def_path=None, **kwargs
+    )
+    owner = SimpleNamespace(params=params, placedb=placedb, lane=lane, sync_native_sizing=Mock())
+    request = project_window_buffer_request(owner, None, torch.zeros(2), iteration=1, reason="test")
+    assert request.refresh_mode == "full_rebuild"
+    result = commit_buffer_request_to_ecc(owner, placedb, params, request)
+    assert result["accepted_count"] == 1 and result["commit"]["removed_count"] == 0
+    assert live_backend.pydb.native_state_dirty
+    live_backend.session.apply_buffer_actions.assert_called_once()
+    placedb.refresh_from_ecc_backend.assert_called_once_with(
+        refresh_mode="full_rebuild", rebuild_mode="full_rebuild"
+    )
+
+
+@pytest.mark.parametrize("engine,mode", [("ecc", "full_rebuild"), ("eccdb", "full_rebuild"), ("openroad", "topo")])
+def test_default_buffer_request_uses_backend_refresh_mode(engine, mode):
+    from dreamplace.ops.buffer_insertion.buffering_lane import BufferingOptimizationLane
+
+    lane = BufferingOptimizationLane(
+        SimpleNamespace(), placedb=SimpleNamespace(backend_caps={"backend": engine})
+    )
+    assert lane.build_commit_request().refresh_mode == mode
+    assert lane.build_commit_request(refresh_mode="bad").refresh_mode == "bad"

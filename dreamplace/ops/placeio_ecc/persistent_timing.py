@@ -9,25 +9,35 @@ multi-slot graph and retain a current partition payload for native planning.
 
 import copy
 import itertools
+from functools import cached_property
 from types import SimpleNamespace
 
 import numpy as np
 import torch
 
+from dreamplace.ops.placeio_eccdb.place_io import TopologyRows
 from dreamplace.ops.rebuffer.timing_model_payload import TimingSnapshot, timing_pin_slack
 
 from .incremental_timing import IncrementalTimingState
-from .timing_carrier import CommittedTimingPyDB
 
 
-class _PyDBOverlayView:
+class _PyDBOverlayView(TopologyRows):
     """Writable view over a committed carrier without invoking ``copy.copy``."""
 
     def __init__(self, base):
         object.__setattr__(self, "_base", base)
 
     def __getattr__(self, name):
-        return getattr(object.__getattribute__(self, "_base"), name)
+        base = object.__getattribute__(self, "_base")
+        # Evaluate derived metadata (clock boundaries, regions, etc.) against
+        # this graph, even when a parent slot already populated its cache.
+        owner = base
+        while isinstance(owner, _PyDBOverlayView):
+            owner = owner._base
+        descriptor = getattr(type(owner), name, None)
+        if isinstance(descriptor, cached_property):
+            return descriptor.__get__(self, type(self))
+        return getattr(base, name)
 
 
 def _tensor(value, *, dtype):
@@ -149,13 +159,13 @@ def _compact_current_pydb(base_pydb, graph, actions, slot):
     carrier predecessor because its synthetic node is slot-owned.
     """
 
-    if hasattr(base_pydb, "node_names") and not graph.get("pin_names"):
-        if hasattr(base_pydb, "_metadata") and hasattr(base_pydb, "_physical"):
-            current = _PyDBOverlayView(base_pydb)
-        else:
-            current = copy.copy(base_pydb)
-    else:
-        current = SimpleNamespace(**graph)
+    current = _PyDBOverlayView(base_pydb)
+    if graph.get("pin_names") is not None and len(graph["pin_names"]):
+        for key, value in graph.items():
+            if not isinstance(getattr(TopologyRows, key, None), cached_property) and key not in (
+                "_clock_drivers", "rebuffer_clock_boundaries", "regions"
+            ):
+                setattr(current, key, value)
     base_pin_names = [str(value) for value in base_pydb.pin_names]
     base_net_names = [str(value) for value in base_pydb.net_names]
     base_node_names = [str(value) for value in base_pydb.node_names]
@@ -175,7 +185,7 @@ def _compact_current_pydb(base_pydb, graph, actions, slot):
     actions = list(actions) if not isinstance(actions, dict) else [actions]
     if len(actions) < slot_count:
         raise ValueError("compact timing graph is missing buffer metadata")
-    slot_actions = actions[-slot_count:]
+    slot_actions = actions[-slot_count:] if slot_count else []
     # A compact parent already contains synthetic timing pins.  The local
     # patch slot is always numbered from zero in the native graph, but its
     # Python carrier identities must continue to be unique across parent
@@ -224,7 +234,11 @@ def _compact_current_pydb(base_pydb, graph, actions, slot):
         f"__rebuffer_slot{synthetic_name_base}_{index}"
         for index in range(slot_count)
     ]
-    current.node_master_names = _values(getattr(base_pydb, "node_master_names", ())) + [
+    masters = getattr(base_pydb, "node_master_names", None)
+    if masters is not None and len(masters) != base_node_count:
+        raise ValueError("node_master_names must align with the base nodes")
+    base_masters = _values(masters) if masters is not None else [""] * base_node_count
+    current.node_master_names = base_masters + [
         str(action.get("buffer_master_name", ""))
         for action in slot_actions
     ]
@@ -240,17 +254,26 @@ def _compact_current_pydb(base_pydb, graph, actions, slot):
     current.num_pins = current_pin_count
     current.num_nets = current_net_count
     current.num_nodes = base_node_count + slot_count
-    current.flat_net2pin_map = flat_net2pin
-    current.flat_net2pin_start_map = flat_net2pin_start
-    current.net2driver_pin_map = drivers
-    current.pin2net_map = _values(graph["pin2net_map"])
+    current.flat_net2pin_map = np.asarray(flat_net2pin, dtype=np.int32)
+    current.flat_net2pin_start_map = np.asarray(flat_net2pin_start, dtype=np.int32)
+    current.net2driver_pin_map = np.asarray(drivers, dtype=np.int32)
+    current.pin2net_map = np.asarray(graph["pin2net_map"], dtype=np.int32)
     current.net_flat_arcs_start = graph["net_flat_arcs_start"]
     current.net_flat_arcs = graph["net_flat_arcs"]
-    current.pin2node_map = _values(getattr(base_pydb, "pin2node_map", ())) + [
-        base_node_count + index
-        for index in range(slot_count)
-        for _ in (0, 1)
-    ]
+    current.pin2node_map = np.asarray(
+        _values(getattr(base_pydb, "pin2node_map", ()))
+        + [base_node_count + index for index in range(slot_count) for _ in (0, 1)],
+        dtype=np.int32,
+    )
+    # Existing node rows retain master pin order. Each new slot owns A then Y.
+    if hasattr(base_pydb, "flat_node2pin_map") and hasattr(base_pydb, "flat_node2pin_start_map"):
+        base_pins = np.asarray(base_pydb.flat_node2pin_map, dtype=np.int32)
+        base_starts = np.asarray(base_pydb.flat_node2pin_start_map, dtype=np.int32)
+        slot_pins = np.arange(base_pin_count, current_pin_count, dtype=np.int32)
+        current.flat_node2pin_map = np.concatenate((base_pins, slot_pins))
+        current.flat_node2pin_start_map = np.concatenate((
+            base_starts, len(base_pins) + np.arange(2, extra_pin_count + 1, 2, dtype=np.int32)
+        ))
     current.pin_offset_x = _values(getattr(base_pydb, "pin_offset_x", ())) + [
         0.0
     ] * extra_pin_count

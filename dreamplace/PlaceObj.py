@@ -10447,6 +10447,7 @@ class PlaceObj(nn.Module):
                 if getattr(placedb, "backend_endpoint_fSlew", None) is not None
                 and len(placedb.backend_endpoint_fSlew) > 0 else None
             ),
+            timing_model_lease=getattr(data_collections, "timing_model_lease", None),
             sparse_timing_view=getattr(data_collections, "sparse_timing_view", None),
             recovery_rat_is_capture_deadline=bool(getattr(
                 getattr(placedb, "pydb", None), "recovery_rat_is_capture_deadline", False

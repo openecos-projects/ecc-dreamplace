@@ -580,6 +580,7 @@ def test_size_only_repair_syncs_runtime_inplace_without_restart(setup, monkeypat
                     "status": "ok",
                     "inserted_count": 0,
                     "resized_count": 1,
+                    "rebuild": {"status": "skipped_inplace_sizing"},
                     "plan": {
                         "actions": [],
                         "resizes": [{"node_id": 0, "target_cell_index": 1}],
@@ -606,22 +607,28 @@ def test_size_only_repair_syncs_runtime_inplace_without_restart(setup, monkeypat
     assert int(old.data_collections.flat_inst_arcs_by_level[0, 2]) == 1
 
 
-def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity(tmp_path):
+@pytest.mark.parametrize("inserted,fenced", [(1, False), (2, False), (3, False), (3, True)])
+def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity(
+    tmp_path, inserted, fenced
+):
     from copy import deepcopy
 
     from dreamplace.macroPlaceDB import MacroPlaceDB
 
+    terminals = ["OUT0", "OUT1"]
+    box = [0.0, 0.0, 500.0, 600.0]
+
     def make_pydb(num_movable=2):
-        total_nodes = num_movable + 1
+        total_nodes = num_movable + len(terminals)
         num_pins = total_nodes * 2
-        node_names = [f"u{i}" for i in range(num_movable)] + ["OUT"]
+        node_names = [f"u{i}" for i in range(num_movable)] + terminals
         pin_names = [f"p{i}" for i in range(num_pins)]
         pydb = SimpleNamespace(
             timing_schema_version=2,
             dbu=1000,
             num_nodes=total_nodes,
-            num_terminals=0,
-            num_terminal_NIs=1,
+            num_terminals=len(terminals),
+            num_terminal_NIs=0,
             num_place_blockages=0,
             num_movable_pins=num_movable * 2,
             node_name2id_map={name: idx for idx, name in enumerate(node_names)},
@@ -629,8 +636,8 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
             node_x=[100.0 * i for i in range(total_nodes)],
             node_y=[200.0 * i for i in range(total_nodes)],
             node_orient=["N"] * total_nodes,
-            node_size_x=[100.0] * num_movable + [0.0],
-            node_size_y=[200.0] * num_movable + [0.0],
+            node_size_x=[100.0] * num_movable + [0.0] * len(terminals),
+            node_size_y=[200.0] * num_movable + [0.0] * len(terminals),
             node_is_hard_macro=[False] * total_nodes,
             macro_writeback_candidate=[False] * total_nodes,
             node2orig_node_map=list(range(total_nodes)),
@@ -652,9 +659,9 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
             pin2node_map=[i // 2 for i in range(num_pins)],
             pin2net_map=[i // 2 for i in range(num_pins)],
             rows=[[0.0, 0.0, 1000.0, 200.0]],
-            regions=[],
-            flat_region_boxes=[],
-            flat_region_boxes_start=[0],
+            regions=[[box]] if fenced else [],
+            flat_region_boxes=[box] if fenced else [],
+            flat_region_boxes_start=[0, 1] if fenced else [0],
             node2fence_region_map=[np.iinfo(np.int32).max] * total_nodes,
             xl=0.0,
             yl=0.0,
@@ -746,7 +753,7 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
             buffer_main_type_index=0,
             buffer_main_type_status="ready",
             buffer_main_type_candidate_indices=[0],
-            inst_main_id=[0] * num_movable + [-1],
+            inst_main_id=[0] * num_movable + [-1] * len(terminals),
             inst_libcell_offset=[0] * total_nodes,
             flat_libarc_info=[["A", "Y", 0, 0, 1, 0], ["A", "Y", 1, 0, 1, 0]],
             flat_libcell_info=[["BUF1", 0, 1, 0], ["BUF2", 0, 2, 0]],
@@ -757,7 +764,7 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
             main_id_is_sizeable=[True],
             cell_id_2_libpin_id_start=[0, 2, 4],
             flat_lib_pin_names=["A", "Y", "A", "Y"],
-            pin_2_libpin_offset=[0, 1] * num_movable + [-1, -1],
+            pin_2_libpin_offset=[0, 1] * num_movable + [-1, -1] * len(terminals),
             flat_lib_pin_offset_x=[10.0, 20.0, 30.0, 40.0],
             flat_lib_pin_offset_y=[15.0, 25.0, 35.0, 45.0],
             flat_lib_pin_cap=[0.01, 0.0, 0.02, 0.0],
@@ -768,6 +775,9 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
             r_unit=0.001,
             c_unit=0.001,
         )
+        if fenced:
+            pydb.node2fence_region_map[0] = 0
+            pydb.node2fence_region_map[num_movable - 1] = 0
         pydb.writable_pin_maps = lambda: (
             [row.copy() for row in pydb.node2pin_map],
             [row.copy() for row in pydb.net2pin_map],
@@ -784,6 +794,7 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
         p.fromJson(
             {
                 "with_sta": 1,
+                "enable_fillers": 0,
                 "place_io_engine": "ecc",
                 "result_dir": str(tmp_path),
                 "base_design_name": "synthetic",
@@ -807,8 +818,12 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
     hcap_obj = db_inc.unit_horizontal_capacities
     hdem_obj = db_inc.initial_horizontal_demand_map
 
-    pydb1 = make_pydb(3)
-    summary = db_inc.rebuild_from_pydb(deepcopy(pydb1), rebuild_mode="topo")
+    pydb1 = make_pydb(2 + inserted)
+    assert db_inc.num_terminals == 2
+    if inserted > db_inc.num_terminals:
+        assert 2 + inserted > db_inc.num_nodes
+    db_inc.rawdb.pydb = deepcopy(pydb1)
+    summary = db_inc.rebuild_from_pydb(db_inc.rawdb.pydb, rebuild_mode="topo")
     assert summary["incremental_static_reuse"] is True
     assert db_inc.rows is rows_obj
     assert db_inc.f_delay_flat_luts_values is luts_obj
@@ -821,6 +836,11 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
     db_full.rawdb = SimpleNamespace(pydb=db_full.pydb, export_options=None)
     db_full.init_db(params_full)
 
+    assert len(db_inc.regions) == int(fenced)
+    np.testing.assert_array_equal(db_inc.node2fence_region_map, db_full.node2fence_region_map)
+    topology = runtime_topology(placer_for(db_inc), db_inc, set(pydb0.node_names))
+    assert len(topology["new_buffers"]) == inserted
+    assert topology["new_buffers"][-1]["fence_region"] == (0 if fenced else None)
     for attr in (
         "node_x",
         "node_y",
@@ -837,6 +857,11 @@ def test_macroplacedb_incremental_rebuild_reuses_static_arrays_with_exact_parity
         "pin_2_libpin_offset",
     ):
         np.testing.assert_allclose(getattr(db_inc, attr), getattr(db_full, attr))
+
+    invalid = deepcopy(pydb1)
+    invalid.node2fence_region_map.pop()
+    with pytest.raises(ValueError, match="node2fence_region_map"):
+        db_inc.rebuild_from_pydb(invalid, rebuild_mode="topo")
 
 
 def test_first_inflation_window_replaced_by_repair_design_leaves_four_s5b1_windows(
@@ -997,6 +1022,8 @@ def test_s5b1_window_runs_repair_timing_and_preserves_inflated_geometry(
                     "status": "ok",
                     "accepted_count": 1,
                     "verified_kept_count": 1,
+                    "verified_kept_buffer_count": 1,
+                    "verified_kept_resize_count": 0,
                     "resolved_max_buffers": 1,
                     "timing_before": {"wns_ps": -200.0, "tns_ps": -500.0},
                     "timing_after": {"wns_ps": -100.0, "tns_ps": -250.0},
@@ -1141,3 +1168,69 @@ def test_vectorized_restore_inflated_geometry_handles_pins_zeros_and_tolerance(d
 
 
 
+
+
+@pytest.mark.parametrize("change", ["generation", "identity", "both"])
+@pytest.mark.parametrize("already_rebuilt", [False, True])
+def test_noop_after_refresh_restarts_runtime(setup, monkeypatch, change, already_rebuilt):
+    engine, session, old, model, metric, _ = setup
+    db = engine.placedb
+    db.pydb = db.rawdb.pydb
+    session.record["runtime_reused"] = True  # previous window
+    rebuild = Mock(return_value={"status": "ok"})
+    monkeypatch.setattr(repair, "_rebuild_placement", rebuild)
+
+    def stage(db, **kwargs):
+        if change != "identity":
+            db.rawdb.refresh_generation += 2
+        if change != "generation":
+            db.rawdb.pydb = database(2).rawdb.pydb
+        timing = {"status": "ok", "verified_kept_count": 0, "plan": {}}
+        if already_rebuilt:
+            db.pydb = db.rawdb.pydb
+            timing["rebuild"] = {"status": "ok"}
+        return {"status": "ok", "stages": {"repair_timing": timing}}
+
+    monkeypatch.setattr(repair, "run_repair_buffering_stage", stage)
+    with pytest.raises(repair.MidplaceRestart):
+        session.after_step(old, model, metric, {}, PlacementCursor(), 2.0)
+    assert rebuild.call_count == int(not already_rebuilt)
+    assert session.record["mutation_kind"] == "noop"
+    assert session.runtime_pending and not session.record.get("runtime_reused")
+
+
+@pytest.mark.parametrize("source", ["design", "timing", "mixed", "generation", "identity"])
+def test_refreshed_resize_restarts_and_counts_kept_actions(setup, monkeypatch, source):
+    engine, session, old, model, metric, _ = setup
+    monkeypatch.setattr(repair, "_can_sync_size_only_inplace", lambda *args: True)
+
+    def stage(db, **kwargs):
+        assert kwargs["skip_size_only_rebuild"]
+        if source != "identity":
+            db.rawdb.refresh_generation += 1
+        if source != "generation":
+            db.rawdb.pydb = database(2).rawdb.pydb
+        db.pydb = db.rawdb.pydb
+        result = {"status": "ok", "rebuild": {"status": "ok"}, "plan": {}}
+        if source in ("generation", "identity"):
+            result["rebuild"]["status"] = "skipped_inplace_sizing"
+        if source in ("design", "generation", "identity"):
+            result["resized_count"] = 1
+            return {"status": "ok", "stages": {"repair_design": result}}
+        result.update(
+            verified_kept_count=1 + int(source == "mixed"),
+            verified_kept_buffer_count=int(source == "mixed"),
+            verified_kept_resize_count=1,
+        )
+        return {"status": "ok", "stages": {"repair_timing": result}}
+
+    monkeypatch.setattr(repair, "run_repair_buffering_stage", stage)
+    rebuild = Mock(return_value={"status": "ok"})
+    monkeypatch.setattr(repair, "_rebuild_placement", rebuild)
+    with pytest.raises(repair.MidplaceRestart):
+        session.after_step(old, model, metric, {}, PlacementCursor(), 2.0)
+    assert rebuild.called == (source in ("generation", "identity"))
+    assert session.record["mutation_kind"] == ("resize+insert" if source == "mixed" else "resize-only")
+    assert session.record["repair_resized_count"] == 1
+    assert session.record["repair_inserted_count"] == int(source == "mixed")
+    assert not session.record.get("runtime_reused")

@@ -11,12 +11,15 @@ class TimingGenerationLease:
     pydb_id: int
     generation: int
 
+    def is_current(self):
+        return (
+            self.backend.timing_enabled
+            and id(self.backend.pydb) == self.pydb_id
+            and self.backend.refresh_generation == self.generation
+        )
+
     def require_current(self):
-        if (
-            not self.backend.timing_enabled
-            or id(self.backend.pydb) != self.pydb_id
-            or self.backend.refresh_generation != self.generation
-        ):
+        if not self.is_current():
             raise RuntimeError(
                 "ECC timing tensors belong to an invalid or replaced native generation; "
                 "rebuild the placement timing operators after refresh"

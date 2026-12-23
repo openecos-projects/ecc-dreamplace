@@ -42,28 +42,55 @@ def commit_buffer_actions_verified(
     profile=None,
 ):
     """Verify complete native trees, preserving chains across source nets."""
+    from ..placeio_eccdb import EccdbPlaceIOBackend
     from ..rebuffer import rebuffer_cpp
     from .place_io import PlaceIOFunction
 
+    def apply_buffers(items):
+        with measure_phase(profile, "native_buffer_commit_ms"):
+            return dict(PlaceIOFunction.apply_buffer_actions(raw_db, items, action_digest(items)))
+
     def apply(values):
         items = list(values or ())
-        has_resize = any(
-            item.get("action_kind") in {"resize_cell", "resize_revert"}
-            for item in items
-        )
-        if not has_resize:
-            with measure_phase(profile, "native_buffer_commit_ms"):
-                return dict(
-                    PlaceIOFunction.apply_buffer_actions(raw_db, items, action_digest(items))
-                )
-
         resize_kinds = {"resize_cell", "resize_revert"}
         resize_items = [item for item in items if item.get("action_kind") in resize_kinds]
         buffer_items = [item for item in items if item.get("action_kind") not in resize_kinds]
-        is_revert = any(item.get("action_kind") == "resize_revert" for item in resize_items)
+        if not resize_items:
+            return apply_buffers(buffer_items)
+        is_revert = resize_items[0]["action_kind"] == "resize_revert"
+        buffer_summary = {
+            "status": "accepted",
+            "accepted_count": 0,
+            "removed_count": 0,
+            "rejected_count": 0,
+            "failed_count": 0,
+            "committed_buffer_instance_names": [],
+        }
+        name_to_id = None
+        if is_revert and buffer_items:
+            buffer_summary = apply_buffers(buffer_items)
+            if (
+                buffer_summary.get("status") not in {"accepted", "ok"}
+                or buffer_summary.get("ok") is False
+                or int(buffer_summary.get("removed_count", 0)) != len(buffer_items)
+                or buffer_summary.get("failed_count")
+                or buffer_summary.get("rejected_count")
+            ):
+                return {**buffer_summary, "status": "rejected"}
+            # Removal can renumber nodes. EccDB can export just geometry here,
+            # leaving the verifier to refresh timing once after all reversions.
+            if isinstance(raw_db, EccdbPlaceIOBackend):
+                geometry = raw_db.session.physical_table(fresh=True)
+                name_to_id = {name: i for i, name in enumerate(geometry.node_names)}
+            elif refresh().get("status") != "ok":
+                return {**buffer_summary, "status": "refresh_failed"}
+        if name_to_id is None:
+            name_to_id = getattr(raw_db.pydb, "node_name2id_map", None)
         by_node = {}
         node_order = []
         for item in resize_items:
+            if name_to_id is not None and item.get("instance_name"):
+                item = {**item, "node_id": name_to_id[item["instance_name"]]}
             node_id = int(item["node_id"])
             if node_id not in by_node:
                 by_node[node_id] = dict(item)
@@ -94,7 +121,7 @@ def commit_buffer_actions_verified(
                 return {
                     "status": "rejected",
                     "accepted_count": 0,
-                    "removed_count": 0,
+                    "removed_count": buffer_summary.get("removed_count", 0),
                     "rejected_count": len(items),
                     "failed_count": 0,
                     "committed_buffer_instance_names": [],
@@ -127,22 +154,8 @@ def commit_buffer_actions_verified(
                         }
                     )
 
-        buffer_summary = {
-            "status": "accepted",
-            "accepted_count": 0,
-            "removed_count": 0,
-            "rejected_count": 0,
-            "failed_count": 0,
-            "committed_buffer_instance_names": [],
-        }
-        if buffer_items:
-            with measure_phase(profile, "native_buffer_commit_ms"):
-                buffer_summary = dict(
-                    PlaceIOFunction.apply_buffer_actions(
-                        raw_db, buffer_items, action_digest(buffer_items)
-                    )
-                    or {}
-                )
+        if buffer_items and not is_revert:
+            buffer_summary = apply_buffers(buffer_items)
         buf_status = str(buffer_summary.get("status") or "")
         if buf_status not in {"accepted", "ok"}:
             return {

@@ -15,6 +15,7 @@ from dreamplace.flows.discrete.buffer_commit import (
     project_window_buffer_request,
     supports_direct_buffer_commit,
 )
+from dreamplace.ops.placeio_common.physical_mutation import buffer_refresh_mode
 from dreamplace.flows.discrete.owner import DiscreteTimingOwner
 from dreamplace.flows.config.specs import TIMING_OPT_COEFFICIENT_FIELDS
 from dreamplace.ops.buffer_insertion.buffering_lane import _tensor_digest
@@ -444,7 +445,7 @@ class DiffOptController:
                 iteration=int(iteration),
                 reason="diff_opt_direct_commit_final_noop",
                 commit_enabled=True,
-                refresh_mode="python_carrier",
+                refresh_mode=buffer_refresh_mode(self.placedb, self.params),
                 rebuild_mode="full_rebuild",
             )
             self.owner.terminal_request = noop_req

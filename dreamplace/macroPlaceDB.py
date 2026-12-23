@@ -4826,8 +4826,14 @@ class MacroPlaceDB(object):
                 pydb.flat_region_boxes, dtype=self.dtype, copy=True)
             self.flat_region_boxes_start = array(
                 pydb.flat_region_boxes_start, dtype=np.int32)
-            self.node2fence_region_map = array(
-                pydb.node2fence_region_map, dtype=np.int32)
+        # Fence boxes are static, but insertions shift the per-node assignments.
+        self.node2fence_region_map = array(
+            pydb.node2fence_region_map, dtype=np.int32)
+        if len(self.node2fence_region_map) not in (0, self.num_physical_nodes):
+            raise ValueError(
+                f"node2fence_region_map has {len(self.node2fence_region_map)} entries "
+                f"for {self.num_physical_nodes} physical nodes"
+            )
         self.xl = float(pydb.xl)
         self.yl = float(pydb.yl)
         self.xh = float(pydb.xh)

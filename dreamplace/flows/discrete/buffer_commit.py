@@ -11,7 +11,10 @@ from dreamplace.flows.gp.continuation import capture_warm_schedule_state
 from dreamplace.flows.gp.continuation import capture_fillers, committed_seed
 from dreamplace.flows.gp.continuation import MidplaceSchedule
 from dreamplace.flows.gp.continuation import MidplaceRestart
-from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend
+from dreamplace.ops.placeio_common.physical_mutation import (
+    ECCBufferMutationBackend,
+    buffer_refresh_mode,
+)
 from dreamplace.ops.routability.gpugr_context import write_back_movable_lpos
 
 
@@ -201,7 +204,7 @@ def project_window_buffer_request(owner, model, pos, *, iteration: int, reason: 
         iteration=int(iteration),
         reason=str(reason),
         commit_enabled=True,
-        refresh_mode="python_carrier",
+        refresh_mode=buffer_refresh_mode(owner.placedb, owner.params),
         rebuild_mode="full_rebuild",
     )
 
@@ -266,9 +269,6 @@ def commit_buffer_request_to_ecc(
     owner, placedb, params, request, *, pos=None, output_dir=None
 ) -> dict:
     """Sync sizing, commit projected buffers to ECC DB, and refresh Python timing carrier."""
-    sizing_sync = owner.sync_native_sizing()
-    if pos is not None:
-        write_back_movable_lpos(pos, params, placedb)
     caps = dict(
         getattr(placedb, "backend_caps", None)
         or {
@@ -278,13 +278,17 @@ def commit_buffer_request_to_ecc(
         }
     )
     backend = ECCBufferMutationBackend(placedb, caps)
+    backend.validate_buffer_refresh(request, params)
+    sizing_sync = owner.sync_native_sizing()
+    if pos is not None:
+        write_back_movable_lpos(pos, params, placedb)
     commit = backend.commit_buffers(request, output_dir=output_dir)
     accepted = int(commit.get("accepted_action_count", 0) or 0)
     if accepted != len(request.actions) or commit.get("status") != "accepted":
         raise RuntimeError(f"Direct post-B1 buffer commit failed: {commit}")
     fillers_enabled = getattr(params, "enable_fillers", 0)
     refresh = backend.refresh(
-        refresh_mode="python_carrier",
+        refresh_mode=commit.get("refresh_mode") or "full_rebuild",
         rebuild_mode="full_rebuild",
     )
     params.enable_fillers = fillers_enabled

@@ -478,7 +478,8 @@ class XplaceGPUGR(XplaceParserCacheMixin, XplaceNativeOutputMixin):
             return []
         names = self.placedb.net_names
         clocks = [self._normalize_name(names[i]) for i in indices]
-        if getattr(self.params, "place_io_engine", None) != "eccdb" or not any(
+        engine = str(getattr(self.params, "place_io_engine", "")).strip().lower()
+        if engine not in ("ecc", "eccdb") or not any(
             "[" in name or "]" in name for name in clocks
         ):
             return clocks

@@ -367,6 +367,7 @@ def test_commit_verify_commits_and_reverts_resize_cell_actions(monkeypatch):
     assert result["status"] == "ok"
     assert result["kept_count"] == 2
     assert result["reverted_count"] == 1
+    assert result["kept_buffer_count"] == result["kept_resize_count"] == 1
     assert [a.get("action_kind") for a in result["kept_actions"]] == [
         "resize_cell",
         "buffer_insert",
@@ -375,3 +376,120 @@ def test_commit_verify_commits_and_reverts_resize_cell_actions(monkeypatch):
     assert sizing_calls == [([10], [1]), ([20], [1]), ([20], [0])]
     assert result["timing_after"] == {"wns_ps": -85.0, "tns_ps": -850.0}
 
+def test_forward_resize_uses_current_node_id_after_buffer_chunk(monkeypatch):
+    backend = FakeBackend({"wns_ps": -10.0, "tns_ps": -20.0}, {0: (1.0, 2.0)})
+    backend.pydb.node_name2id_map = {"u": 0}
+    _install(monkeypatch, backend)
+
+    def refresh(raw_db):
+        raw_db.pydb.node_name2id_map = {"buf": 0, "u": 1}
+        return raw_db.refresh()
+
+    writes = []
+
+    def resize(raw_db, items):
+        writes.extend(items)
+        return {"ok": True, "accepted_count": len(items)}
+
+    monkeypatch.setattr(commit_verify, "refresh_python_timing_carrier", refresh)
+    monkeypatch.setattr(PlaceIOFunction, "apply_sparse_sizing", staticmethod(resize))
+    action = dict(
+        action_kind="resize_cell", node_id=0, instance_name="u", net_name="net1",
+        previous_cell_index=0, previous_master_name="X1",
+        target_cell_index=1, target_master_name="X2",
+    )
+    result = commit_verify.commit_buffer_actions_verified(
+        backend, [_action(0), action], chunk_size=1, reader=lambda table: dict(table.timing)
+    )
+    assert result["chunk_count"] == result["kept_count"] == 2
+    assert writes == [dict(action, node_id=1)]
+
+
+def test_mixed_rollback_refreshes_legacy_carrier_before_reverting_resize(monkeypatch):
+    backend = FakeBackend({"wns_ps": 0.0, "tns_ps": 0.0}, {0: (-1.0, -2.0)})
+    backend.pydb.node_name2id_map = {"u": 0}
+    _install(monkeypatch, backend)
+    writes = []
+
+    def refresh(raw_db):
+        raw_db.pydb.node_name2id_map = {"u": 2 if raw_db.committed else 1}
+        return raw_db.refresh()
+
+    def resize(raw_db, items):
+        writes.extend((item["action_kind"], item["node_id"]) for item in items)
+        return {"ok": True, "accepted_count": len(items)}
+
+    monkeypatch.setattr(commit_verify, "refresh_python_timing_carrier", refresh)
+    monkeypatch.setattr(PlaceIOFunction, "apply_sparse_sizing", staticmethod(resize))
+    action = dict(
+        action_kind="resize_cell", node_id=0, instance_name="u", net_name="net0",
+        previous_cell_index=0, previous_master_name="X1",
+        target_cell_index=1, target_master_name="X2",
+    )
+    result = commit_verify.commit_buffer_actions_verified(
+        backend, [action, _action(0)], reader=lambda table: dict(table.timing)
+    )
+    assert result["reverted_count"] == 2
+    assert writes == [("resize_cell", 0), ("resize_revert", 1)]
+
+
+@pytest.mark.parametrize("failure", [None, "remove", "resize", "missing_name"])
+def test_eccdb_mixed_rollback_resolves_post_removal_node_ids(monkeypatch, failure):
+    from unittest.mock import Mock, call
+
+    from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
+    from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend
+
+    raw = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    raw.timing_enabled = True
+    raw.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
+    raw.session = Mock()
+    raw.session.apply_sizing.side_effect = [1, 0 if failure == "resize" else 1]
+    raw.session.apply_buffer_actions.return_value = 1
+    raw.session.remove_buffer_actions.return_value = 0 if failure == "remove" else 1
+    raw.buffer_actions = Mock(return_value=[
+        {"instance_name": "buf", "net_name": "downstream", "sink_pins": ["v:A"]}
+    ])
+    raw.session.physical_table.return_value = SimpleNamespace(
+        node_names=["v", "missing" if failure == "missing_name" else "u"]
+    )
+    snapshots = iter([["u", "v"], ["buf", "u", "v"], ["v", "u"]])
+
+    def refresh(raw_db):
+        names = next(snapshots)
+        geometry = SimpleNamespace(node_names=names, pin_names=[], net_names=[])
+        timing = SimpleNamespace(
+            timing_schema_version=2, inst_main_id=[0] * len(names),
+            inst_libcell_offset=[0] * len(names), main_id_2_cell_id_start=[0, 3],
+            flat_libcell_names=["X1", "X2", "X3"],
+        )
+        raw_db.pydb = ColumnarPlaceTable(geometry, timing, raw_db)
+        raw_db._timing_carrier_dirty = False
+        return raw_db.pydb, {"status": "ok"}
+
+    refresh(raw)
+    monkeypatch.setattr(commit_verify, "refresh_python_timing_carrier", refresh)
+    resize = dict(
+        action_kind="resize_cell", node_id=0, instance_name="u", net_name="net0",
+        previous_cell_index=0, previous_master_name="X1",
+        target_cell_index=1, target_master_name="X2",
+    )
+    again = dict(resize, previous_cell_index=1, previous_master_name="X2",
+                 target_cell_index=2, target_master_name="X3")
+    result = commit_verify.commit_buffer_actions_verified(
+        raw, [resize, again, _action(0)],
+        reader=lambda table: {"wns_ps": -10.0 if "buf" in table.node_names else 0.0, "tns_ps": 0.0},
+    )
+    assert result["status"] == ("revert_failed" if failure else "ok")
+    raw.session.remove_buffer_actions.assert_called_once_with(["buf"])
+    expected = [call([0], ["X3"])]
+    if failure not in ("remove", "missing_name"):
+        expected.append(call([1], ["X1"]))
+    assert raw.session.apply_sizing.call_args_list == expected
+    assert result["kept_buffer_count"] == result["kept_resize_count"] == 0
+    if failure is None:
+        raw.session.physical_table.assert_called_once_with(fresh=True)
+        assert list(snapshots) == []
+        assert result["chunks"][0]["removed_count"] == 2
+        assert result["reverted_count"] == 3 and result["timing_valid"]
+        assert not raw.pydb.native_state_dirty

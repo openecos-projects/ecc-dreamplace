@@ -27,7 +27,9 @@ def test_native_replay_resolves_database_and_legacy_module(tmp_path, monkeypatch
 
 
 def test_native_replay_captures_eccdb_sizing_and_placement(tmp_path, monkeypatch):
-    native = pytest.importorskip("ecc_tools_bin.ecc_py").eccdb
+    native = getattr(pytest.importorskip("ecc_tools_bin.ecc_py"), "eccdb", None)
+    if native is None:
+        pytest.skip("Installed ECC native module has no eccdb bindings")
     lef = tmp_path / "cells.lef"
     lef.write_text(
         """VERSION 5.8 ;

@@ -140,6 +140,21 @@ class OpenRoadBufferMutationBackend:
         )
 
 
+def buffer_refresh_mode(placedb, params=None):
+    """Resolve topology refresh before any sizing, placement or buffer write."""
+    from dreamplace.ops.placeio_ecc.place_io import ECCPlaceIOBackend
+    from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
+
+    raw_db = getattr(placedb, "rawdb", None)
+    backend = str(_capabilities(placedb).get("backend", "")).strip().lower()
+    engine = str(getattr(params, "place_io_engine", "")).strip().lower()
+    if isinstance(raw_db, EccdbPlaceIOBackend) or "eccdb" in (backend, engine):
+        return "full_rebuild"
+    if isinstance(raw_db, ECCPlaceIOBackend):
+        return "python_carrier"
+    return "full_rebuild" if "ecc" in (backend, engine) else "topo"
+
+
 class ECCBufferMutationBackend:
     def __init__(self, placedb, caps):
         self.placedb = placedb
@@ -147,6 +162,15 @@ class ECCBufferMutationBackend:
 
     def capabilities(self):
         return dict(self.caps)
+
+    def validate_buffer_refresh(self, request, params=None):
+        from dreamplace.ops.placeio_eccdb.refresh import validate_refresh_mode
+
+        if request.refresh_mode == "python_carrier" and buffer_refresh_mode(
+            self.placedb, params or getattr(self.placedb, "params", None)
+        ) == "python_carrier":
+            return
+        validate_refresh_mode(request.refresh_mode, topology_changed=True)
 
     def commit_buffers(self, request, *, output_dir=None):
         del output_dir
@@ -187,6 +211,7 @@ class ECCBufferMutationBackend:
                 "refresh_required": False,
             }
 
+        self.validate_buffer_refresh(request)
         import dreamplace.ops.placeio_eccdb.place_io as placeio_eccdb
 
         summary = dict(
@@ -211,7 +236,7 @@ class ECCBufferMutationBackend:
                 {
                     "status": "accepted",
                     "refresh_required": True,
-                    "refresh_mode": "full_rebuild",
+                    "refresh_mode": request.refresh_mode,
                     "rebuild_mode": "full_rebuild",
                     "continuation_policy": "rebuild_placer_outer_loop",
                 }

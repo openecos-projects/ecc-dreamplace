@@ -25,6 +25,7 @@ from dreamplace.flows.baselines import (
     sizing_dynamics as continuous_early_stop,
 )
 from dreamplace.flows.gp import l_shape_iteration
+from dreamplace.flows.gp.writeback import evaluate_final_timing, timing_after_writeback
 from dreamplace.flows.baselines import gate_projection as projected_pin_refresh
 from dreamplace.flows.gp import metrics as placement_step_profile
 from dreamplace.ops.routability import fast_egr_adapter
@@ -3163,39 +3164,45 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             context, params, place_record, legalization_record, projection_summary
         )
 
-    def _run_final_check_log_after_writeback(self, model):
+    @torch.no_grad()
+    def _run_final_check_log_after_writeback(self, model, placedb=None):
         if model is None or not hasattr(model, "timing_obj"):
             return None
 
+        timing_placer, model = timing_after_writeback(
+            self, getattr(model, "params", None), placedb, model
+        )
         params = getattr(model, "params", None)
-        if self._openroad_backed_aimp_db_enabled(params):
-            logging.info("skip iEDA final check_log for external native timing backend")
+        external = self._openroad_backed_aimp_db_enabled(params)
+        # Native backends skip iEDA comparison. Only a replaced generation
+        # needs another timing evaluation after the final dump.
+        if external and timing_placer is self:
             return None
 
-        op_collections = getattr(self, "op_collections", None)
+        op_collections = getattr(timing_placer, "op_collections", None)
         if (
             getattr(op_collections, "steiner_topo_op", None) is not None
             and getattr(op_collections, "pin_pos_op", None) is not None
-            and hasattr(self, "pos")
+            and hasattr(timing_placer, "pos")
         ):
             pin_pos_for_topology = (
-                op_collections.pin_pos_op(self.pos[0].data)
+                op_collections.pin_pos_op(timing_placer.pos[0].data)
                 .detach()
                 .cpu()
                 .contiguous()
             )
             (
-                self.data_collections.net_flat_topo_sort,
-                self.data_collections.net_flat_topo_sort_start,
-                self.data_collections.pin_fa,
-                self.data_collections.flat_pin_to,
-                self.data_collections.flat_pin_to_start,
-                self.data_collections.flat_pin_from,
+                timing_placer.data_collections.net_flat_topo_sort,
+                timing_placer.data_collections.net_flat_topo_sort_start,
+                timing_placer.data_collections.pin_fa,
+                timing_placer.data_collections.flat_pin_to,
+                timing_placer.data_collections.flat_pin_to_start,
+                timing_placer.data_collections.flat_pin_from,
             ) = op_collections.steiner_topo_op.rebuild_tree(
                 pin_pos_for_topology
             )
 
-        pos = self.pos[0].data if hasattr(self, "pos") else None
+        pos = timing_placer.pos[0].data if hasattr(timing_placer, "pos") else None
         timing_op = getattr(getattr(model, "op_collections", None), "timing_propagation_op", None)
         previous_fast_loop = getattr(params, "production_fast_loop", None)
         previous_timing_fast_loop = getattr(timing_op, "production_fast_loop", None)
@@ -3225,7 +3232,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 "stage_note": "post_runtime_projection_full_timing_check",
             }
             self.last_final_check_timing_record = self._enrich_timing_record(record)
-            if hasattr(model, "check_log"):
+            if hasattr(model, "check_log") and not external:
                 model.check_log(wns, tns, ws, ts)
         finally:
             if params is not None and previous_fast_loop is not None:
@@ -3243,7 +3250,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
         projection_runtime_summary,
     ):
         op_collections = getattr(self, "op_collections", None)
-        if projection_runtime_summary and projection_runtime_summary.get("num_changed_instances", 0) > 0:
+        changed = (projection_runtime_summary or {}).get("num_changed_instances", 0) > 0
+        if changed:
             logging.info(
                 "re-applying placedb after runtime projection refresh to commit projected cell masters"
             )
@@ -3255,12 +3263,12 @@ class NonLinearPlace(BasicPlace.BasicPlace):
 
         if (
             getattr(params, "with_sta", False)
-            and not self._openroad_backed_aimp_db_enabled(params)
+            and (changed or not self._openroad_backed_aimp_db_enabled(params))
             and getattr(op_collections, "steiner_topo_op", None) is not None
             and model is not None
             and hasattr(model, "timing_obj")
         ):
-            self._run_final_check_log_after_writeback(model)
+            self._run_final_check_log_after_writeback(model, placedb)
 
     def _refresh_post_projection_timing_stage_artifact(self, params, timing_stage_summary=None):
         if self._openroad_backed_aimp_db_enabled(params):
@@ -4155,12 +4163,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             handoff_event, model=model,
         )
 
-    def run_sta_only(self, params, placedb):
-        self._validate_sizing_mode(params)
-        self._write_backend_capability_artifact(params, placedb)
-        self._validate_backend_capabilities(params, placedb)
-        os.makedirs(params.result_dir, exist_ok=True)
-
+    def _build_sta_model(self, params, placedb):
         stage_params = (getattr(params, "global_place_stages", None) or [{}])[0]
         model = PlaceObj.PlaceObj(
             0.0,
@@ -4175,7 +4178,15 @@ class NonLinearPlace(BasicPlace.BasicPlace):
             raise RuntimeError("STA-only flow requires PlaceObj.timing_obj")
         if getattr(self.op_collections, "timing_propagation_op", None) is None:
             raise RuntimeError("STA-only flow requires with_sta timing propagation op")
+        return model
 
+    def run_sta_only(self, params, placedb):
+        self._validate_sizing_mode(params)
+        self._write_backend_capability_artifact(params, placedb)
+        self._validate_backend_capabilities(params, placedb)
+        os.makedirs(params.result_dir, exist_ok=True)
+
+        model = self._build_sta_model(params, placedb)
         started_at = time.time()
         pos = self.data_collections.pos[0]
         with torch.no_grad():
@@ -7913,43 +7924,8 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 "start",
                 pos_device=str(self.pos[0].device),
             )
-            with torch.no_grad():
-                tt = time.time()
-                final_topology = self._refresh_live_timing_topology(self.pos[0])
-                new_x = final_topology["node_x"]
-                new_y = final_topology["node_y"]
-                flat_pin_to = self.data_collections.flat_pin_to
-                flat_pin_from = self.data_collections.flat_pin_from
-
-                if bool(getattr(params, "dump_flute_length_flag", False)):
-                    length = (torch.abs(new_x[flat_pin_from] - new_x[flat_pin_to])
-                            + torch.abs(new_y[flat_pin_from] - new_y[flat_pin_to])) / params.scale_factor  / placedb.dbu
-                    flute_length_path = "%s/%s_flute_length.txt" % (
-                        params.result_dir, params.design_name())
-                    with open(flute_length_path, "w") as f:
-                        f.write("net_name, flute_length (um), cap (pF)\n")
-                        for net_id in range(placedb.num_nets):
-                            start = self.data_collections.net_flat_topo_sort_start[net_id]
-                            end = self.data_collections.net_flat_topo_sort_start[net_id + 1]
-                            net_name = placedb.net_names[net_id]
-                            net_flat_pins_nodes = self.data_collections.net_flat_topo_sort[start:end]
-                            net_flat_pin_start = self.data_collections.flat_pin_to_start[net_flat_pins_nodes]
-                            net_flat_pin_end = self.data_collections.flat_pin_to_start[net_flat_pins_nodes + 1]
-                            net_length = 0
-                            for i in range(len(net_flat_pins_nodes)):
-                                pin_start = net_flat_pin_start[i]
-                                pin_end = net_flat_pin_end[i]
-                                net_length += length[pin_start:pin_end].sum().item()
-                            f.write(f"{net_name}, {net_length}, {placedb.c_unit * net_length}\n")
-
-                wns, tns, ws, ts = model.timing_obj(self.pos[0])
-                if (
-                    hasattr(model, "check_log")
-                    and not self._openroad_backed_aimp_db_enabled(params)
-                ):
-                    model.check_log(wns, tns, ws, ts)
-                self._record_timing_metrics(wns, tns, ws, ts)
-            rsmt_wl = self.op_collections.rsmt_wl_op(self.pos[0]) / placedb.dbu
+            tt = time.time()
+            rsmt_wl, steiner_device = evaluate_final_timing(self, params, placedb, model)
             logging.info("rsmt computation takes %.3f seconds" %
                          (time.time() - tt))
             logging.info("flute rsmt %.6E um" % rsmt_wl)
@@ -7957,7 +7933,7 @@ class NonLinearPlace(BasicPlace.BasicPlace):
                 "nonlinearplace_final_timing_dump",
                 "done",
                 pos_device=str(self.pos[0].device),
-                steiner_input_device=str(new_x.device),
+                steiner_input_device=str(steiner_device),
                 rsmt_wl=float(rsmt_wl),
             )
         elif (

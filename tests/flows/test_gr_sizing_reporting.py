@@ -90,8 +90,8 @@ def test_prepare_reports_snapshot_eligibility(
     )
 
     def prepare(pack, rc, mapping, identity, **kwargs):
-        assert mapping.pin_names == {("U[0]:Y" if engine == "eccdb" else placedb.pin_names[0]): 0, "V:A": 1}
-        assert mapping.net_names == {("N[0]" if engine == "eccdb" else placedb.net_names[0]): 0}
+        assert mapping.pin_names == {"U[0]:Y": 0, "V:A": 1}
+        assert mapping.net_names == {"N[0]": 0}
         return SimpleNamespace(snapshot=snapshot)
 
     monkeypatch.setattr(gr_sizing.GRParasiticsOp, "prepare", prepare)
@@ -161,12 +161,13 @@ def test_eccdb_gr_preserves_exact_and_unrelated_names():
     assert route_names(physical, routed) == physical
 
 
-def test_eccdb_clock_names_match_router_without_changing_clock_selection():
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_eccdb_clock_names_match_router_without_changing_clock_selection(engine):
     placedb = SimpleNamespace(
         net_names=[b"data", rb"clk\[1\]", b"clk2"],
         clock_net_names=[b"clk2", rb"clk\[1\]"],
     )
-    params = SimpleNamespace(place_io_engine="eccdb")
+    params = SimpleNamespace(place_io_engine=engine)
     router = gr_sizing.XplaceGPUGR(params, placedb)
     gpdb = SimpleNamespace(net_names=lambda: ["clk2", "clk[1]", "data"])
     assert router._routing_clock_names(gpdb) == ["clk[1]", "clk2"]
@@ -179,7 +180,7 @@ def test_eccdb_clock_names_match_router_without_changing_clock_selection():
     placedb.net_names[0] = b"clk[1]"
     with pytest.raises(ValueError, match="Ambiguous"):
         router._routing_clock_names(gpdb)
-    params.place_io_engine = "ecc"
+    params.place_io_engine = "openroad"
     assert router._routing_clock_names(None) == [r"clk\[1\]", "clk2"]
     assert gr_sizing.XplaceGPUGR(None, None)._routing_clock_names(None) == []
 

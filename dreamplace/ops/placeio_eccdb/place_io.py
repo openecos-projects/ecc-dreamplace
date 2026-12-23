@@ -111,12 +111,17 @@ class _ZippedRows:
     def __iter__(self):
         return zip(*self._columns)
 
+    def _slice_columns(self, index):
+        for column in self._columns:
+            if len(column) > self._length:
+                column = column[:self._length]
+            yield column[index]
 
-class _ArcRows(_ZippedRows):
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return _ArcRows(*(column[index] for column in self._columns))
-        return tuple(column[operator.index(index)] for column in self._columns)
+            return _ZippedRows(*self._slice_columns(index))
+        index = range(self._length)[operator.index(index)]
+        return tuple(column[index] for column in self._columns)
 
 
 class _ColumnDictRows(_ZippedRows):
@@ -127,17 +132,14 @@ class _ColumnDictRows(_ZippedRows):
     def __iter__(self):
         return (dict(zip(self._keys, values)) for values in super().__iter__())
 
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return _ColumnDictRows(dict(zip(self._keys, self._slice_columns(index))))
+        return dict(zip(self._keys, super().__getitem__(index)))
 
-class ColumnarPlaceTable:
-    def __init__(self, geometry, timing, backend):
-        self.geometry = geometry
-        self.timing = timing
-        self.backend = backend
 
-    def __getattr__(self, name):
-        if self.timing is not None and hasattr(self.timing, name):
-            return getattr(self.timing, name)
-        return getattr(self.geometry, name)
+class TopologyRows:
+    """Derive lazy name and connectivity indexes from the current carrier."""
 
     @staticmethod
     def _csr_rows(values, starts):
@@ -148,15 +150,43 @@ class ColumnarPlaceTable:
 
     @cached_property
     def node_name2id_map(self):
-        return {name: i for i, name in enumerate(self.geometry.node_names)}
+        return {name: i for i, name in enumerate(self.node_names)}
 
     @cached_property
     def pin_name2id_map(self):
-        return {name: i for i, name in enumerate(self.geometry.pin_names)}
+        return {name: i for i, name in enumerate(self.pin_names)}
 
     @cached_property
     def net_name2id_map(self):
-        return {name: i for i, name in enumerate(self.geometry.net_names)}
+        return {name: i for i, name in enumerate(self.net_names)}
+
+    @cached_property
+    def node2pin_map(self):
+        rows = self._csr_rows(self.flat_node2pin_map, self.flat_node2pin_start_map)
+        rows.setflags(write=False)
+        return rows
+
+    @cached_property
+    def net2pin_map(self):
+        rows = self._csr_rows(self.flat_net2pin_map, self.flat_net2pin_start_map)
+        rows.setflags(write=False)
+        return rows
+
+
+class ColumnarPlaceTable(TopologyRows):
+    def __init__(self, geometry, timing, backend):
+        self.geometry = geometry
+        self.timing = timing
+        self.backend = backend
+
+    def __getattr__(self, name):
+        if self.timing is not None and hasattr(self.timing, name):
+            return getattr(self.timing, name)
+        return getattr(self.geometry, name)
+
+    @property
+    def native_state_dirty(self):
+        return bool(getattr(self.backend, "_timing_carrier_dirty", False))
 
     @cached_property
     def _clock_drivers(self):
@@ -177,18 +207,6 @@ class ColumnarPlaceTable:
 
         return repair_inputs(self, design, timing, repair_net_tree)
 
-    @cached_property
-    def node2pin_map(self):
-        rows = self._csr_rows(self.flat_node2pin_map, self.flat_node2pin_start_map)
-        rows.setflags(write=False)
-        return rows
-
-    @cached_property
-    def net2pin_map(self):
-        rows = self._csr_rows(self.flat_net2pin_map, self.flat_net2pin_start_map)
-        rows.setflags(write=False)
-        return rows
-
     def refresh_positions(self, geometry):
         """Keep pin IDs valid for the current timing view until its next refresh."""
         old = self.geometry
@@ -201,6 +219,10 @@ class ColumnarPlaceTable:
             ):
                 raise RuntimeError(mismatch)
             self.geometry = geometry
+            # Stable pin IDs do not guarantee the same ordering within CSR rows.
+            for key in ("node2pin_map", "net2pin_map", "regions", "_clock_drivers",
+                        "rebuffer_clock_boundaries"):
+                self.__dict__.pop(key, None)
             return
 
         # A compatible cell resize can reinsert its pins into the same nets.
@@ -225,6 +247,8 @@ class ColumnarPlaceTable:
         updated.node_x, updated.node_y = geometry.node_x, geometry.node_y
         updated.node_size_x, updated.node_size_y = geometry.node_size_x, geometry.node_size_y
         updated.node_orient = geometry.node_orient
+        if hasattr(geometry, "node_master_names"):
+            updated.node_master_names = geometry.node_master_names
         # pin_direct records the physical orientation, not input/output direction.
         updated.pin_direct = [geometry.pin_direct[i] for i in order]
         updated.pin_offset_x = geometry.pin_offset_x[order]
@@ -250,7 +274,7 @@ class ColumnarPlaceTable:
 
     @property
     def flat_libarc_info(self):
-        return _ArcRows(
+        return _ZippedRows(
             self.flat_libarc_source_ports,
             self.flat_libarc_sink_ports,
             *self.flat_libarc_info_indices.T,
@@ -278,6 +302,8 @@ class ColumnarPlaceTable:
             accepted = self.backend.session.apply_sizing(nodes, names)
         except (ValueError, RuntimeError) as error:
             return {"ok": False, "accepted_count": 0, "rejected_count": len(nodes), "message": str(error)}
+        if accepted > 0:
+            self.backend._timing_carrier_dirty = True
         return {"ok": True, "accepted_count": accepted, "rejected_count": 0, "requires_refresh": bool(accepted)}
 
     def apply_buffer_actions(self, actions, action_digest):
@@ -286,20 +312,43 @@ class ColumnarPlaceTable:
         try:
             if _action_digest(actions) != action_digest:
                 raise ValueError("buffer action digest mismatch")
-            native = self.backend.buffer_actions(actions) if actions else []
-            session = self.backend.session
-            accepted = session.apply_buffer_actions(native, session.buffer_action_digest(native))
+            kinds = {action["action_kind"] for action in actions}
+            native, instance_names = [], []
+            accepted = removed = 0
+            if kinds == {"buffer_remove"}:
+                instance_names = [action["instance_name"] for action in actions]
+                if not all(isinstance(name, str) and name.strip() for name in instance_names):
+                    raise ValueError("buffer_remove requires a nonblank string instance_name")
+                removed = int(self.backend.session.remove_buffer_actions(instance_names))
+            elif kinds == {"buffer_insert"}:
+                native = self.backend.buffer_actions(actions)
+                session = self.backend.session
+                accepted = session.apply_buffer_actions(native, session.buffer_action_digest(native))
+            elif kinds:
+                raise ValueError("mixed or unsupported placement buffer actions")
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
-            return {"ok": False, "status": "rejected", "accepted_count": 0, "failed_count": 0,
-                    "rejected_count": len(actions), "topology_mutated": False, "message": str(error)}
-        return {
+            return {"ok": False, "status": "rejected", "accepted_count": 0, "removed_count": 0,
+                    "failed_count": 0, "rejected_count": len(actions), "topology_mutated": False,
+                    "requires_refresh": False, "message": str(error)}
+        mutated = bool(accepted or removed)
+        if mutated:
+            self.backend._timing_carrier_dirty = True
+        summary = {
             "ok": True,
-            "status": "accepted" if accepted else "skipped",
+            "status": "accepted" if mutated else "skipped",
             "accepted_count": accepted,
+            "removed_count": removed,
             "rejected_count": 0,
             "failed_count": 0,
-            "topology_mutated": bool(accepted),
-            "requires_refresh": bool(accepted),
+            "topology_mutated": mutated,
+            "requires_refresh": mutated,
+            "removed_buffer_instance_names": instance_names,
+            "committed_buffer_instance_names": [],
+        }
+        if not native:
+            return summary
+        return {
+            **summary,
             "committed_buffer_instance_names": [row["instance_name"] for row in native],
             "committed_downstream_net_names": [row["net_name"] for row in native],
             "moved_load_pin_names": list(dict.fromkeys(pin for row in native for pin in row["sink_pins"])),
@@ -444,6 +493,8 @@ class EccdbPlaceIOBackend:
         self.hold_enabled = hold
         self.backend_caps = ecc_backend_caps(timing=timing, backend="eccdb")
         self.refresh_generation = 0
+        self._timing_carrier_dirty = False
+        self._carrier_positions_synced = True
         self.sparse_timing_view = None
         self.read_tables("full_rebuild")
 
@@ -498,6 +549,8 @@ class EccdbPlaceIOBackend:
                 supports_committed_refresh=True,
             )
         self.pydb = table
+        self._timing_carrier_dirty = False
+        self._carrier_positions_synced = True
         return table
 
     def def_save(self, filename):
@@ -747,6 +800,7 @@ class PlaceIOFunction:
             summary = dict(raw_db.pydb.apply_buffer_actions(list(actions), action_digest))
         except AttributeError as exc:
             raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
+        summary.setdefault("removed_count", 0)
         for kind in ("accepted", "rejected", "failed"):
             summary[f"{kind}_action_count"] = int(summary[f"{kind}_count"])
         if (

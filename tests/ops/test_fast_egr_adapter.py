@@ -270,7 +270,9 @@ def _load_legacy_design():
 def _load_eccdb_design(tmp_path, params):
     from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
 
-    native = pytest.importorskip("ecc_tools_bin.ecc_py").eccdb
+    native = getattr(pytest.importorskip("ecc_tools_bin.ecc_py"), "eccdb", None)
+    if native is None:
+        pytest.skip("Installed ECC native module has no eccdb bindings")
     tech = tmp_path / "routing.lef"
     tech.write_text(
         """VERSION 5.8 ;
@@ -332,9 +334,10 @@ def test_live_fast_egr(placement, tmp_path, engine):
     assert torch.isfinite(maps["solver_demand_map"]).all()
 
 
-def test_eccdb_session_uses_owner_and_invalidates_on_topology_change(placement, monkeypatch):
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_eccdb_session_uses_owner_and_invalidates_on_topology_change(placement, monkeypatch, engine):
     params, db, _, _ = placement
-    params.place_io_engine = "eccdb"
+    params.place_io_engine = engine
     factory = Mock(side_effect=[object(), object(), object()])
     db.rawdb = SimpleNamespace(create_fast_egr_session=factory)
     monkeypatch.setattr(adapter, "_load_ecc_py", lambda: pytest.fail("unexpected legacy binding"))

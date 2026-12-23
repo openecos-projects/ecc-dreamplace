@@ -1,3 +1,4 @@
+import ctypes
 import gzip
 import os
 import sys
@@ -458,6 +459,7 @@ def test_position_refresh_keeps_timing_pin_ids_after_resize():
     rows = table.node2pin_map
     updated = SimpleNamespace(
         node_names=["src", "sink"], net_names=["n"], pin_names=["sink:A", "src:Y"],
+        node_master_names=["X2", "X1"],
         pin2node_map=np.array([1, 0]), pin2net_map=np.array([0, 0]),
         pin_offset_x=np.array([10, 20]), pin_offset_y=np.array([30, 40]), pin_direct=["FS", "N"],
         node_x=np.array([4, 6]), node_y=np.array([0, 2]), node_orient=["N", "FS"],
@@ -467,6 +469,7 @@ def test_position_refresh_keeps_timing_pin_ids_after_resize():
     assert table.pin_name2id_map is ids and table.node2pin_map is rows
     assert table.pin_names[table.net2driver_pin_map[0]] == "src:Y"
     assert table.node_x is updated.node_x
+    assert table.node_master_names == ["X2", "X1"]
     assert table.pin_direct == ["N", "FS"]
     np.testing.assert_array_equal(table.pin_offset_x, [20, 10])
     np.testing.assert_array_equal(table.pin_offset_y, [40, 30])
@@ -572,3 +575,142 @@ def test_publish_pin_order_is_independent_of_timing_carrier(monkeypatch, sta, re
     options = factory.call_args.args[1]
     assert options["publish_pin_order"] is publish
     assert options["rebuild_timing_carrier"] is (sta and repair)
+
+
+def test_columnar_rows_are_python_sequences():
+    timing = SimpleNamespace(
+        flat_libcell_names=["X1", "X2"],
+        flat_libcell_info_indices=np.array([[0, 1], [0, 2]]),
+        hold_launch_columns={"pin": [2, 3], "clock": [1, 0]},
+    )
+    table = ColumnarPlaceTable(None, timing, None)
+    check = ctypes.pythonapi.PySequence_Check
+    check.argtypes = [ctypes.py_object]
+    check.restype = ctypes.c_int
+    for rows in (table.flat_libcell_info, table.hold_launches):
+        assert check(rows) == 1
+        assert rows[np.int64(-1)] == list(rows)[-1]
+        assert type(rows[::-1]) is type(rows)
+        assert list(rows[::-1]) == list(rows)[::-1]
+        assert rows[1:][0] == rows[1]
+        with pytest.raises(IndexError):
+            _ = rows[2]
+        with pytest.raises(TypeError):
+            _ = rows[0.5]
+    assert table.hold_launches[0] == {"pin": 2, "clock": 1}
+    assert table.flat_libcell_info[1] == ("X2", 0, 2)
+
+
+def test_position_refresh_invalidates_geometry_rows_with_same_pin_ids():
+    geometry = SimpleNamespace(
+        node_names=["u"], pin_names=["A", "Y"], net_names=["n"],
+        pin2node_map=[0, 0], pin2net_map=[0, 0], node_master_names=["X1"],
+        flat_node2pin_map=[0, 1], flat_node2pin_start_map=[0, 2],
+        flat_net2pin_map=[0, 1], flat_net2pin_start_map=[0, 2],
+    )
+    table = ColumnarPlaceTable(geometry, None, None)
+    assert table.node2pin_map[0] == table.net2pin_map[0] == [0, 1]
+    table.refresh_positions(SimpleNamespace(**{
+        **vars(geometry), "flat_node2pin_map": [1, 0], "flat_net2pin_map": [1, 0],
+        "node_master_names": ["X2"],
+    }))
+    assert table.node2pin_map[0] == table.net2pin_map[0] == [1, 0]
+    assert table.node_master_names == ["X2"]
+
+
+@pytest.mark.parametrize("masters", [None, ["X1", "X2"]])
+def test_compact_overlay_reindexes_cached_columnar_topology(masters):
+    from dreamplace.ops.placeio_ecc.persistent_timing import _compact_current_pydb
+
+    geometry = SimpleNamespace(
+        node_names=["u", "v"], node_master_names=masters, num_nodes=2,
+        pin_names=["u:Y", "v:A"], net_names=["n"], clock_net_names=[],
+        pin2node_map=np.array([0, 1]), flat_node2pin_map=np.array([0, 1]),
+        flat_node2pin_start_map=np.array([0, 1, 2]), flat_net2pin_map=np.array([0, 1]),
+        flat_net2pin_start_map=np.array([0, 2]), flat_region_boxes=[[0, 0, 5, 5]],
+        flat_region_boxes_start=[0, 1],
+    )
+    timing = SimpleNamespace(
+        flat_libcell_names=["BUF"], flat_libcell_info_indices=np.array([[0, 1]]),
+        main_id_2_cell_id_start=[0, 1],
+    )
+    base = ColumnarPlaceTable(geometry, timing, None)
+    caches = ("node_name2id_map", "pin_name2id_map", "net_name2id_map", "node2pin_map",
+              "net2pin_map", "_clock_drivers", "rebuffer_clock_boundaries", "regions")
+    original = {key: getattr(base, key) for key in caches}
+    graph = dict(
+        num_pins=4, net2driver_pin_map=[0, 3], net_flat_arcs_start=[0, 1, 2],
+        net_flat_arcs=[[0, 2], [3, 1]], pin2net_map=[0, 1, 0, 1],
+        flat_inst_arcs_by_level=[], flat_inst_arcs_by_level_start=[0],
+        pin_pred_start=[], pin_pred_pin=[], pin_pred_arc_id=[],
+    )
+    action = {"action_id": 0, "buffer_master_name": "BUF"}
+    if masters is not None:
+        graph.update(pin_names=["old"], **original)
+    current = _compact_current_pydb(base, graph, [action], 0)
+    assert not set(caches).intersection(vars(current))
+    for key in ("node", "pin", "net"):
+        names = getattr(current, key + "_names")
+        assert getattr(current, key + "_name2id_map") == dict(zip(names, range(len(names))))
+    assert [list(row) for row in current.node2pin_map] == [[0], [1], [2, 3]]
+    assert [list(row) for row in current.net2pin_map] == [[0, 2], [3, 1]]
+    assert current.node_master_names == (masters or ["", ""]) + ["BUF"]
+    for key in caches:
+        assert getattr(base, key) is original[key]
+        assert getattr(current, key) is not original[key]
+    geometry.node_master_names = ["X1"]
+    with pytest.raises(ValueError, match="node_master_names"):
+        _compact_current_pydb(base, graph, [action], 0)
+
+
+def test_sizing_dirties_carrier_until_successful_table_read(monkeypatch):
+    session = Mock()
+    session.physical_table.side_effect = [
+        SimpleNamespace(node_master_names=["X1"]), SimpleNamespace(node_master_names=["X2"])
+    ]
+    session.refresh_timing.return_value = SimpleNamespace(
+        timing_parasitics_initialization="none", timing_refresh_mode="incremental_sizing",
+        timing_schema_version=2,
+    )
+    session.apply_sizing.side_effect = [0, 1]
+    monkeypatch.setattr(sys.modules[__name__], "PlaceSession", lambda *args: session, raising=False)
+    monkeypatch.setattr("dreamplace.ops.placeio_eccdb.timing_schema.validate_timing_schema", lambda table: None)
+    backend = EccdbPlaceIOBackend(Database(), SimpleNamespace(with_sta=True))
+    assert not backend.pydb.native_state_dirty and backend._carrier_positions_synced
+    with pytest.raises(AttributeError):
+        backend.pydb.native_state_dirty = True
+    backend.pydb.apply_sizing([0], ["X1"])
+    assert not backend.pydb.native_state_dirty
+    backend.pydb.apply_sizing([0], ["X2"])
+    assert backend._timing_carrier_dirty and backend.pydb.native_state_dirty
+    backend._carrier_positions_synced = False
+    table, _ = PlaceIOFunction.refresh(backend, refresh_mode="incremental_sizing")
+    assert not table.native_state_dirty and backend._carrier_positions_synced
+    assert table.node_master_names == ["X2"]
+    session.physical_table.assert_called_with(fresh=True)
+
+
+def test_placeobj_passes_generation_lease_to_timing_forward(monkeypatch, timing_backend):
+    from dreamplace import PlaceObj
+    from dreamplace.ops.timing_propagation.timing_propagation import TimingPropagation
+
+    lease = TimingGenerationLease(timing_backend, id(timing_backend.pydb), 7)
+    data = Mock(timing_model_lease=lease, flat_libarc_info=None)
+    placedb = Mock(hold_timing_data=None, backend_endpoint_rSlew=None, backend_endpoint_fSlew=None)
+    constructor = Mock(side_effect=lambda *args, **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(PlaceObj, "TimingPropagation", constructor)
+    owner = SimpleNamespace(op_collections=SimpleNamespace(cell_modeling_op=None))
+    op = PlaceObj.PlaceObj.build_timing_propagation_op(owner, SimpleNamespace(), placedb, data)
+    assert op.timing_model_lease is lease
+    timing_backend.refresh_generation += 1
+    with pytest.raises(RuntimeError, match="invalid or replaced native generation"):
+        TimingPropagation.forward(op, None, None, None)
+
+
+@pytest.mark.parametrize("mode", ["python_carrier", "topo", "unknown"])
+def test_unsupported_refresh_does_not_invalidate_carrier(timing_backend, mode):
+    before = timing_backend.pydb
+    with pytest.raises(ValueError, match="unsupported EccDB timing refresh mode"):
+        PlaceIOFunction.refresh(timing_backend, refresh_mode=mode)
+    timing_backend.read_tables.assert_not_called()
+    assert timing_backend.pydb is before and timing_backend.refresh_generation == 7

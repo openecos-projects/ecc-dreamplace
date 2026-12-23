@@ -193,7 +193,7 @@ def prepare_gr_sizing(params, placedb):
     pack = routed["timing_route_pack"]
     mapping = build_signal_pin_mapping(params, placedb)
     route_mapping = mapping
-    if getattr(params, "place_io_engine", None) == "eccdb":
+    if str(getattr(params, "place_io_engine", "")).strip().lower() in ("ecc", "eccdb"):
         route_mapping = replace(
             mapping,
             pin_names=route_names(mapping.pin_names, pack["pin_names"]),

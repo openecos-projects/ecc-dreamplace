@@ -149,6 +149,27 @@ def _rebuild_placement(placedb, raw_db):
     return dict(rebuild)
 
 
+def _input_carrier(raw_db, profile):
+    """Synchronize native sizing and legacy position writes before planning."""
+    from dreamplace.ops.placeio_ecc.timing_carrier import refresh_python_timing_carrier
+
+    pydb = raw_db.pydb
+    legacy = getattr(raw_db, "module", None) is not None
+    if (
+        getattr(pydb, "native_state_dirty", False)
+        or getattr(raw_db, "_timing_carrier_dirty", False)
+        or (legacy and not getattr(raw_db, "_carrier_positions_synced", False))
+    ):
+        with measure_phase(profile, "input_carrier_refresh_ms"):
+            pydb, _ = refresh_python_timing_carrier(raw_db)
+            if legacy:
+                try:
+                    raw_db._carrier_positions_synced = True
+                except AttributeError:
+                    pass
+    return pydb
+
+
 def _run_repair_design(
     placedb, *, config, profile=None, defer_rebuild=False, skip_size_only_rebuild=False
 ):
@@ -164,18 +185,9 @@ def _run_repair_design(
     raw_db = _rawdb(placedb)
     # The placement view is scaled/shifted; repair planners and buffer
     # coordinates use the original ECC dbu database.
-    pydb = raw_db.pydb
+    pydb = _input_carrier(raw_db, profile)
+    generation = getattr(raw_db, "refresh_generation", None)
     profile_kwargs = {"profile": profile} if profile is not None else {}
-    if getattr(raw_db, "module", None) is not None and (
-        bool(getattr(pydb, "native_state_dirty", False))
-        or not bool(getattr(raw_db, "_carrier_positions_synced", False))
-    ):
-        with measure_phase(profile, "input_carrier_refresh_ms"):
-            pydb, _ = refresh_python_timing_carrier(raw_db)
-            try:
-                raw_db._carrier_positions_synced = True
-            except AttributeError:
-                pass
     provider = str(config.get("steiner_provider", "ecc"))
     # The selected PD profile retains the physical-pin geometry of its
     # previous planner input; the legacy profile uses instance origins.
@@ -233,7 +245,10 @@ def _run_repair_design(
         refreshed, refresh = refresh_python_timing_carrier(raw_db, **profile_kwargs)
     summary["refresh"] = dict(refresh)
     size_only_inplace = bool(
-        skip_size_only_rebuild and not plan.get("actions") and plan.get("resizes")
+        skip_size_only_rebuild
+        and inplace is not None
+        and raw_db.pydb is pydb
+        and getattr(raw_db, "refresh_generation", None) == generation
     )
     if size_only_inplace:
         placedb.pydb = raw_db.pydb
@@ -278,19 +293,7 @@ def _run_repair_timing(placedb, *, max_passes, config, profile=None):
     # In repair_design_then_timing the design stage already refreshed
     # raw_db.pydb to the dbu database.  When repair_timing runs standalone
     # after a native mutation, refresh the carrier once before opening the session.
-    pydb = raw_db.pydb
-    if getattr(raw_db, "module", None) is not None and (
-        bool(getattr(pydb, "native_state_dirty", False))
-        or not bool(getattr(raw_db, "_carrier_positions_synced", False))
-    ):
-        from dreamplace.ops.placeio_ecc.timing_carrier import refresh_python_timing_carrier
-
-        with measure_phase(profile, "input_carrier_refresh_ms"):
-            pydb, _ = refresh_python_timing_carrier(raw_db)
-            try:
-                raw_db._carrier_positions_synced = True
-            except AttributeError:
-                pass
+    pydb = _input_carrier(raw_db, profile)
     resolved_max_buffers = resolve_max_buffers(config, pydb=pydb, placedb=placedb)
     if resolved_max_buffers > 0:
         config = {**config, "max_buffers": resolved_max_buffers}
@@ -368,6 +371,12 @@ def _run_repair_timing(placedb, *, max_passes, config, profile=None):
     session.rollback()
     summary["commit"] = dict(commit)
     summary["verified_kept_count"] = int(commit.get("kept_count", 0) or 0)
+    kept = commit.get("kept_actions") or ()
+    for kind, label in (("buffer_insert", "buffer"), ("resize_cell", "resize")):
+        count = commit.get(f"kept_{label}_count")
+        if count is None:
+            count = sum(action.get("action_kind", "buffer_insert") == kind for action in kept)
+        summary[f"verified_kept_{label}_count"] = int(count)
     summary["verified_reverted_count"] = int(commit.get("reverted_count", 0) or 0)
     if str(commit.get("status") or "") != "ok":
         summary["status"] = "commit_failed"
@@ -398,8 +407,7 @@ def run_repair_buffering_stage(
     ``repair_design`` and ``repair_timing`` each commit once and rebuild the
     placement database before returning.  The combined mode runs the two
     stages in order, so the timing stage sees the post-design database.
-    The timing stage is buffer-only: it never resizes drivers or runs an
-    implicit electrical prepass.
+    Timing repair may also resize drivers when enabled in the configuration.
     """
 
     if mode not in MODES:
@@ -503,6 +511,7 @@ def reenter_after_repair_buffering(placer, params, placedb):
     import os
 
     from dreamplace import NonLinearPlace
+    from dreamplace.flows.gp.writeback import committed_sta_params
     from dreamplace.ops.placeio_ecc.timing_carrier import refresh_python_timing_carrier
     from dreamplace.ops.routability.gpugr_context import write_back_movable_lpos
 
@@ -553,7 +562,9 @@ def reenter_after_repair_buffering(placer, params, placedb):
     }
     if hasattr(new_placer, "run_sta_only"):
         try:
-            _, _, timing_metrics = new_placer.run_sta_only(terminal_params, placedb)
+            sta_params = committed_sta_params(terminal_params)
+            sta_placer = NonLinearPlace.NonLinearPlace(sta_params, placedb, None)
+            _, _, timing_metrics = sta_placer.run_sta_only(sta_params, placedb)
         except Exception as error:
             legalize.update({"sta_status": "failed", "error": str(error)})
         else:

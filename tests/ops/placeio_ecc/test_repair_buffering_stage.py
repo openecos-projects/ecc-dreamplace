@@ -369,7 +369,28 @@ def test_stage_rejects_unknown_mode():
 def test_reenter_after_repair_buffering_uses_fresh_legalization_placer(tmp_path, monkeypatch):
     import torch
 
-    placedb = SimpleNamespace(topology_generation=7)
+    from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
+    from dreamplace.ops.placeio_eccdb.timing_generation import timing_generation_lease
+
+    raw = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    raw.timing_enabled = True
+    raw.refresh_generation = 7
+    raw.pydb = object()
+    placedb = SimpleNamespace(topology_generation=7, rawdb=raw, pydb=raw.pydb)
+
+    def refresh(raw_db):
+        raw_db.refresh_generation += 1
+        raw_db.pydb = object()
+        return raw_db.pydb, {"status": "ok"}
+
+    def rebuild(table, *, rebuild_mode):
+        assert rebuild_mode == "all"
+        placedb.pydb = table
+
+    placedb.rebuild_from_pydb = rebuild
+    monkeypatch.setattr(
+        "dreamplace.ops.placeio_ecc.timing_carrier.refresh_python_timing_carrier", refresh
+    )
     params = SimpleNamespace(
         result_dir=str(tmp_path),
         repair_buffering_enable=1,
@@ -398,16 +419,25 @@ def test_reenter_after_repair_buffering_uses_fresh_legalization_placer(tmp_path,
 
     class _FreshPlacer:
         def __init__(self, params_arg, placedb_arg, third):
-            pass
+            self.lease = timing_generation_lease(placedb_arg)
 
         def __call__(self, params_arg, placedb_arg):
+            assert self.lease.generation == 7
             return {"status": "ok", "params": params_arg}
+
+        def run_sta_only(self, sta, placedb_arg):
+            self.lease.require_current()
+            assert self.lease.generation == 8
+            assert sta.global_place_flag == sta.legalize_flag == sta.detailed_place_flag == 0
+            return None, None, {"timing_stage_summary": {"sta": {"wns": -1.0, "tns": -3.0}}}
 
     monkeypatch.setattr("dreamplace.NonLinearPlace.NonLinearPlace", _FreshPlacer)
 
     result = repair_buffering.reenter_after_repair_buffering(placer, params, placedb)
 
     assert result[2]["repair_buffering_stage"]["status"] == "ok"
+    legalize = result[2]["repair_buffering_stage"]["legalize"]
+    assert (legalize["sta_status"], legalize["wns"], legalize["tns"]) == ("ok", -1.0, -3.0)
     assert stage_calls[0][0] is placedb
     assert stage_calls[0][1]["topology_generation"] == 7
     assert len(stage_calls[0][1]["placement_snapshot_digest"]) == 64
@@ -558,3 +588,144 @@ def test_eccdb_repair_commits_and_rebuilds_from_the_native_session(monkeypatch):
     assert placedb.rebuild_calls == [(refreshed, "all")]
     assert placedb.backend_caps == raw.backend_caps.to_dict()
     assert raw.refresh_generation == 1
+
+
+def test_timing_kept_counts_fall_back_to_actions(monkeypatch):
+    _install_common(monkeypatch)
+    _install_timing_plan(monkeypatch, [_ACTION, {"action_kind": "resize_cell"}])
+    result = repair_buffering.run_repair_buffering_stage(_Placedb(), mode="repair_timing")
+    timing = result["stages"]["repair_timing"]
+    assert timing["verified_kept_count"] == 2
+    assert timing["verified_kept_buffer_count"] == timing["verified_kept_resize_count"] == 1
+
+
+@pytest.mark.parametrize("mode", ["repair_design", "repair_timing"])
+def test_eccdb_sizing_refreshes_before_planning(monkeypatch, mode):
+    import torch
+    from dreamplace.flows.discrete.owner import DiscreteTimingOwner
+    from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
+    from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend
+
+    placedb = _Placedb()
+    raw = placedb.rawdb = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    raw.timing_enabled = True
+    raw.refresh_generation = 0
+    raw.session = SimpleNamespace(apply_sizing=lambda nodes, names: len(nodes))
+    raw.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
+    raw.pydb = ColumnarPlaceTable(
+        SimpleNamespace(node_master_names=["X1"]),
+        SimpleNamespace(inst_main_id=[0], main_id_2_cell_id_start=[0, 2]),
+        raw,
+    )
+    placedb.flat_libcell_names = ["X1", "X2"]
+    owner = SimpleNamespace(
+        placedb=placedb, params=SimpleNamespace(place_io_engine="eccdb"),
+        native_cell_ids=torch.tensor([0]), data=SimpleNamespace(inst_cell_id=torch.tensor([1])),
+    )
+    assert DiscreteTimingOwner.sync_native_sizing(owner)["accepted_count"] == 1
+    assert raw.pydb.native_state_dirty
+    seen = []
+
+    def refresh(raw_db):
+        seen.append("refresh")
+        raw_db.pydb = ColumnarPlaceTable(SimpleNamespace(node_master_names=["X2"]), None, raw)
+        raw_db._timing_carrier_dirty = False
+        raw_db.refresh_generation += 1
+        return raw_db.pydb, {"status": "ok"}
+
+    def model(pydb, **kwargs):
+        seen.append(pydb.node_master_names[0])
+        return SimpleNamespace()
+
+    monkeypatch.setattr("dreamplace.ops.placeio_ecc.timing_carrier.refresh_python_timing_carrier", refresh)
+    monkeypatch.setattr("dreamplace.ops.rebuffer.timing_model.RebufferTimingModel", model)
+    monkeypatch.setattr(
+        "dreamplace.ops.rebuffer.repair_design.plan_repair_design_from_pydb",
+        lambda *args, **kwargs: {"status": "ok"},
+    )
+    _install_timing_plan(monkeypatch, [])
+    for _ in range(2):
+        result = repair_buffering.run_repair_buffering_stage(placedb, mode=mode)
+        assert result["stages"][mode]["status"] == "noop"
+    assert seen == ["refresh", "X2", "X2"]
+
+
+@pytest.mark.parametrize("change", ["identity", "generation", "full_refresh", "unchanged"])
+def test_resize_only_skips_rebuild_only_for_same_carrier(monkeypatch, change):
+    placedb = _Placedb()
+    placedb.rawdb.refresh_generation = 0
+    _install_common(monkeypatch)
+    _install_design_plan(monkeypatch)
+    monkeypatch.setattr(
+        "dreamplace.ops.rebuffer.repair_design.plan_repair_design_from_pydb",
+        lambda *args, **kwargs: {"status": "ok", "resizes": [{"node_id": 0}]},
+    )
+
+    def inplace(raw, resizes):
+        if change == "full_refresh":
+            return None
+        if change == "identity":
+            raw.pydb = "replacement"
+        if change == "generation":
+            raw.refresh_generation += 1
+        return raw.pydb, {"status": "ok"}
+
+    monkeypatch.setattr("dreamplace.ops.placeio_ecc.timing_carrier.apply_inplace_carrier_sizing", inplace)
+    result = repair_buffering.run_repair_buffering_stage(
+        placedb, mode="repair_design", skip_size_only_rebuild=True
+    )
+    status = result["stages"]["repair_design"]["rebuild"]["status"]
+    assert (status == "skipped_inplace_sizing") == (change == "unchanged")
+    assert placedb.rebuild_calls == ([] if change == "unchanged" else [(placedb.rawdb.pydb, "all")])
+
+
+def test_columnar_resize_rebuilds_on_permuted_pin_ids(monkeypatch):
+    from unittest.mock import Mock
+
+    from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
+    from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend
+    from dreamplace.ops.placeio_eccdb.timing_generation import timing_generation_lease
+
+    _install_common(monkeypatch)
+    placedb = _Placedb()
+    raw = placedb.rawdb = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    raw.timing_enabled = True
+    raw.refresh_generation = 0
+    raw.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
+    raw.session = Mock()
+    raw.session.apply_sizing.return_value = 1
+    original = SimpleNamespace(node_names=["u"], pin_names=["u:A", "u:Y"])
+    timing = SimpleNamespace(
+        timing_schema_version=2, flat_libcell_names=["X1", "X2"], inst_main_id=[0],
+        main_id_2_cell_id_start=[0, 2], inst_libcell_offset=[0],
+    )
+    raw.pydb = placedb.pydb = ColumnarPlaceTable(original, timing, raw)
+    lease = timing_generation_lease(placedb)
+    assert placedb.pydb.pin_name2id_map["u:Y"] == 1
+
+    def read_tables(mode):
+        assert mode == "full_rebuild" and raw.pydb.native_state_dirty
+        geometry = SimpleNamespace(node_names=["u"], pin_names=["u:Y", "u:A"])
+        updated = SimpleNamespace(timing_schema_version=2, timing_refresh_mode=mode)
+        raw.pydb = ColumnarPlaceTable(geometry, updated, raw)
+        raw._timing_carrier_dirty = False
+        return raw.pydb
+
+    raw.read_tables = read_tables
+    monkeypatch.setattr(
+        "dreamplace.ops.rebuffer.repair_design.plan_repair_design_from_pydb",
+        lambda *args, **kwargs: {
+            "status": "ok", "resizes": [{"node_id": 0, "target_cell_index": 1}],
+            "resized_count": 1, "actions": [],
+        },
+    )
+    result = repair_buffering.run_repair_buffering_stage(
+        placedb, mode="repair_design", skip_size_only_rebuild=True
+    )
+    assert result["stages"]["repair_design"]["rebuild"]["status"] == "ok"
+    raw.session.apply_sizing.assert_called_once_with([0], ["X2"])
+    assert placedb.rebuild_calls == [(raw.pydb, "all")]
+    assert placedb.pydb.pin_name2id_map["u:Y"] == 0
+    with pytest.raises(RuntimeError, match="invalid or replaced native generation"):
+        lease.require_current()
+    timing_generation_lease(placedb).require_current()

@@ -105,6 +105,7 @@ class VerifiedCommit
     result_["status"] = "skipped";
     result_["core"] = "cpp";
     for (const char* key : {"chunk_count", "kept_count", "reverted_count", "native_commit_count",
+                           "kept_buffer_count", "kept_resize_count",
                            "commit_attempt_count", "commit_failed_count", "refresh_failed_count",
                            "timing_failed_count", "revert_failed_count"}) result_[key] = 0;
     result_["kept_actions"] = py::list();
@@ -359,6 +360,8 @@ class VerifiedCommit
           && electricalNonRegressing(before, current_)) {
         record["status"] = "kept";
         add("kept_count", py::len(batch));
+        add("kept_buffer_count", expected_buffers);
+        add("kept_resize_count", expected_resizes);
         for (const auto& action : batch) result_["kept_actions"].cast<py::list>().append(action);
         decisions(batch, "kept");
         return;

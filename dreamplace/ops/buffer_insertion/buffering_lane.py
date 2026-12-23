@@ -824,7 +824,7 @@ class BufferingOptimizationLane(CandidateStateRefreshMixin):
         commit_enabled=None,
         committed_def_path=None,
         mutation_kind="topology-changing",
-        refresh_mode="topo",
+        refresh_mode=None,
         rebuild_mode="topo",
         effective_config_reference="",
         sizing_actions=None,
@@ -881,6 +881,10 @@ class BufferingOptimizationLane(CandidateStateRefreshMixin):
             if committed_def_path is None
             else str(committed_def_path or "")
         )
+        if refresh_mode is None:
+            from dreamplace.ops.placeio_common.physical_mutation import buffer_refresh_mode
+
+            refresh_mode = buffer_refresh_mode(self.placedb, self.params)
         request = BufferCommitRequest(
             version=1,
             mode=str(getattr(projection_result, "mode", getattr(self.config, "mode", "unknown"))),

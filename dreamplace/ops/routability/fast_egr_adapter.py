@@ -142,8 +142,11 @@ def _get_session(params, placedb, grid, *, bbox, inflation=False):
         return getattr(placedb, slot), previous_grid
 
     options = dict(config, nx=grid[0], ny=grid[1])
-    if engine == "eccdb":
-        session = placedb.rawdb.create_fast_egr_session(options)
+    factory = getattr(getattr(placedb, "rawdb", None), "create_fast_egr_session", None)
+    if callable(factory):
+        session = factory(options)
+    elif engine == "eccdb":
+        raise RuntimeError("EccDB FastEGR requires a live placement session")
     else:
         options["build_netlist_from_idb"] = False
         session = _load_ecc_py().FastEgrSession(config_dict=options)

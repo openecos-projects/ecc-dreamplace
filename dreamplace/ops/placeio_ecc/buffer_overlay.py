@@ -313,7 +313,10 @@ class BufferOverlay(NativeOverlayMetadata):
         name = str(net_name)
         snapshot = self._snapshot()
         old_actions = [
-            action for action in self.actions if str(action.get("net_name")) == name
+            action
+            for action in self.actions
+            if action.get("action_kind") != "resize_cell"
+            and str(action.get("net_name")) == name
         ]
         try:
             campaign = self._native_campaign()
@@ -378,7 +381,8 @@ class BufferOverlay(NativeOverlayMetadata):
             self.actions = [
                 action
                 for action in self.actions
-                if str(action.get("net_name")) != name
+                if action.get("action_kind") == "resize_cell"
+                or str(action.get("net_name")) != name
             ] + normalized_actions
             self.removed_buffer_ids.update(
                 int(action["session_buffer_id"]) for action in old_actions
@@ -521,7 +525,22 @@ class BufferOverlay(NativeOverlayMetadata):
         self.native_topology_events.append(result)
         return result
 
-    def _apply_native_resize(self, action):
+    def _apply_resize(self, action):
+        if getattr(self.timing_model, "sparse_timing_view", None) is not None:
+            # Sparse overlays replay the journal on a fresh physical export.
+            # Validate the same-family resize before publishing the action.
+            base = self.base_pydb
+            node, cell = action["node_id"], action["target_cell_index"]
+            if node >= len(base.node_names) or base.node_names[node] != action["instance_name"]:
+                raise ValueError("resize instance does not match base node")
+            family = int(base.inst_main_id[node])
+            starts = base.main_id_2_cell_id_start
+            if family < 0 or not starts[family] <= cell < starts[family + 1]:
+                raise ValueError("resize requires an equivalent instance master")
+            if base.flat_libcell_names[cell] != action["target_master_name"]:
+                raise ValueError("resize master does not match target cell")
+            return
+
         bridge = self.native_timing_bridge or getattr(
             self.timing_model, "_persistent_graph_bridge", None
         )
@@ -906,10 +925,10 @@ class BufferOverlay(NativeOverlayMetadata):
                 continue
             if normalized.get("action_kind") == "resize_cell":
                 try:
-                    self._apply_native_resize(normalized)
+                    self._apply_resize(normalized)
                 except Exception as error:
                     raise ValueError(
-                        f"native resize action failed: {normalized}; reason={error}"
+                        f"resize action failed: {normalized}; reason={error}"
                     ) from error
                 self.actions.append(normalized)
                 added.append(normalized)
@@ -1019,7 +1038,8 @@ class BufferOverlay(NativeOverlayMetadata):
         targets = [
             int(action["session_buffer_id"])
             for action in self.actions
-            if net_name is None or action.get("net_name") == net_name
+            if action.get("action_kind") != "resize_cell"
+            and (net_name is None or action.get("net_name") == net_name)
         ]
         targets.reverse()
         if not targets:

@@ -80,11 +80,11 @@ def _arc_lut(lut_tables, prefix, table_kind, arc_id):
     cap_axis = [float(value) for value in _as_list(cap[arc_id] if arc_id < len(cap) else [])]
     flat_values = [float(value) for value in _as_list(values[arc_id])]
     expected = int(dim[0]) * int(dim[1])
-    if len(trans_axis) != int(dim[0]) or len(cap_axis) != int(dim[1]):
+    if len(trans_axis) < dim[0] or len(cap_axis) < dim[1]:
         raise ValueError(f"{prefix} {table_kind} LUT axes do not match dim for arc_id={arc_id}")
     if len(flat_values) < expected:
         raise ValueError(f"{prefix} {table_kind} LUT values shorter than dim for arc_id={arc_id}")
-    return trans_axis, cap_axis, flat_values[:expected], tuple(dim[:2])
+    return trans_axis[:dim[0]], cap_axis[:dim[1]], flat_values[:expected], tuple(dim[:2])
 
 
 def _same_axis(left, right):

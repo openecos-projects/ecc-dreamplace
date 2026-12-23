@@ -25,13 +25,13 @@ def _metadata():
         flat_lib_pin_cap=[0.02, 0.0, 0.04, 0.0, 0.08, 0.0],
         cell_id_2_arc_id_start=[0, 1, 2, 3],
         f_delay_flat_luts_values=[[1.0, 1.2], [2.0, 2.2], [5.0]],
-        f_delay_flat_luts_trans_table=[[], [], []],
+        f_delay_flat_luts_trans_table=[[0.0, 10.0], [0.0, 10.0], [0.0]],
         f_delay_flat_luts_cap_table=[[], [], []],
-        f_delay_flat_luts_dim=[[0, 0], [0, 0], [0, 0]],
+        f_delay_flat_luts_dim=[[2, 0], [2, 0], [1, 0]],
         r_delay_flat_luts_values=[[1.4, 1.6], [2.4, 2.6], [5.5]],
-        r_delay_flat_luts_trans_table=[[], [], []],
+        r_delay_flat_luts_trans_table=[[0.0, 10.0], [0.0, 10.0], [0.0]],
         r_delay_flat_luts_cap_table=[[], [], []],
-        r_delay_flat_luts_dim=[[0, 0], [0, 0], [0, 0]],
+        r_delay_flat_luts_dim=[[2, 0], [2, 0], [1, 0]],
     )
 
 
@@ -283,13 +283,13 @@ class DuBufferLibraryTest(unittest.TestCase):
     def test_build_summary_counts_lut_delay_sources(self):
         metadata = _metadata()
         metadata.f_delay_flat_luts_values = [[1.0, 3.0, 5.0, 7.0], [0.0], [0.0]]
-        metadata.f_delay_flat_luts_trans_table = [[0.0, 10.0], [], []]
+        metadata.f_delay_flat_luts_trans_table = [[0.0, 10.0], [0.0], []]
         metadata.f_delay_flat_luts_cap_table = [[0.0, 0.1], [], []]
-        metadata.f_delay_flat_luts_dim = [[2, 2], [0, 0], [0, 0]]
+        metadata.f_delay_flat_luts_dim = [[2, 2], [1, 0], [0, 0]]
         metadata.r_delay_flat_luts_values = [[2.0, 4.0, 6.0, 8.0], [0.0], [0.0]]
-        metadata.r_delay_flat_luts_trans_table = [[0.0, 10.0], [], []]
+        metadata.r_delay_flat_luts_trans_table = [[0.0, 10.0], [0.0], []]
         metadata.r_delay_flat_luts_cap_table = [[0.0, 0.1], [], []]
-        metadata.r_delay_flat_luts_dim = [[2, 2], [0, 0], [0, 0]]
+        metadata.r_delay_flat_luts_dim = [[2, 2], [1, 0], [0, 0]]
 
         library, summary = build_buffer_library_from_metadata(
             metadata,

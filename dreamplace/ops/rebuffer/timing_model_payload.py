@@ -86,9 +86,41 @@ def _ints(value):
     return [int(item) for item in _list(value)]
 
 
+def _dense_lut_column(column, lengths, pad):
+    # ECCDB columns can be read-only and the widest table need not combine
+    # the two longest axes. Copy only the declared prefixes into owned storage.
+    width = int(lengths.max(initial=0))
+    if column.shape[1] < width:
+        raise ValueError(f"LUT column width {column.shape[1]} shorter than required {width}")
+    result = np.full((len(lengths), max(width, 1)), pad, dtype=np.float64)
+    if width:
+        np.copyto(result, column[:, :width], where=np.arange(width) < lengths[:, None])
+    return torch.from_numpy(result)
+
+
 def _pad_luts(values, trans, cap, dims):
-    dims = np.asarray(list(dims), dtype=np.int64).reshape(-1, 2)
+    values, trans, cap, dims = (
+        item.detach().cpu().numpy() if torch.is_tensor(item) else item
+        for item in (values, trans, cap, dims)
+    )
+    dims = np.array(dims, dtype=np.int64, order="C", copy=True).reshape(-1, 2)
     count = len(dims)
+    if all(
+        isinstance(column, np.ndarray)
+        and column.ndim == 2
+        and column.shape[0] == count
+        and column.dtype != object
+        for column in (values, trans, cap)
+    ):
+        rows, cols = dims.T
+        needed = np.where((rows > 0) & (cols > 0), rows * cols, np.maximum(rows, cols))
+        return (
+            _dense_lut_column(values, needed, 0.0),
+            _dense_lut_column(trans, rows, np.inf),
+            _dense_lut_column(cap, cols, np.inf),
+            torch.from_numpy(dims),
+        )
+
     max_trans = int(dims[:, 0].max(initial=1))
     max_cap = int(dims[:, 1].max(initial=1))
     padded_values = np.zeros((count, max_trans * max_cap), dtype=np.float64)
@@ -96,18 +128,21 @@ def _pad_luts(values, trans, cap, dims):
     cap_axis = np.full((count, max_cap), np.inf, dtype=np.float64)
     for index, (rows, cols) in enumerate(dims):
         rows, cols = int(rows), int(cols)
-        if rows <= 0 or cols <= 0:
+        if rows <= 0 and cols <= 0:
             continue
+        needed = rows * cols if rows > 0 and cols > 0 else max(rows, cols)
         table = np.asarray(values[index], dtype=np.float64).reshape(-1)
-        if table.size != rows * cols:
+        if table.size < needed:
             continue
-        padded_values[index, : rows * cols] = table
-        trans_row = np.asarray(trans[index], dtype=np.float64).reshape(-1)
-        cap_row = np.asarray(cap[index], dtype=np.float64).reshape(-1)
-        if trans_row.size == rows:
-            trans_axis[index, :rows] = trans_row
-        if cap_row.size == cols:
-            cap_axis[index, :cols] = cap_row
+        padded_values[index, :needed] = table[:needed]
+        if rows > 0:
+            trans_row = np.asarray(trans[index], dtype=np.float64).reshape(-1)
+            if trans_row.size >= rows:
+                trans_axis[index, :rows] = trans_row[:rows]
+        if cols > 0:
+            cap_row = np.asarray(cap[index], dtype=np.float64).reshape(-1)
+            if cap_row.size >= cols:
+                cap_axis[index, :cols] = cap_row[:cols]
     return (
         torch.from_numpy(padded_values),
         torch.from_numpy(trans_axis),

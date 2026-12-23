@@ -302,17 +302,25 @@ def _arc_ids_for_cell(metadata, cell_id):
 
 
 def _delay_values_for_arc_ids(metadata, arc_ids):
-    fields = (
-        "f_delay_flat_luts_values",
-        "r_delay_flat_luts_values",
-    )
     values = []
-    for field_name in fields:
-        table = _as_list(getattr(metadata, field_name, []))
+    for prefix in ("f_delay", "r_delay"):
+        table = getattr(metadata, f"{prefix}_flat_luts_values", None)
+        dims = getattr(metadata, f"{prefix}_flat_luts_dim", None)
+        if table is None:
+            continue
         for arc_id in arc_ids:
-            if 0 <= int(arc_id) < len(table):
-                values.extend(_flatten_numeric(table[int(arc_id)]))
-    return [value for value in values if math.isfinite(value)]
+            arc_id = int(arc_id)
+            if not 0 <= arc_id < len(table):
+                continue
+            row = table[arc_id]
+            if dims is not None and arc_id < len(dims):
+                rows, cols = map(int, dims[arc_id])
+                if rows <= 0 and cols <= 0:
+                    continue
+                needed = rows * cols if rows > 0 and cols > 0 else max(rows, cols)
+                row = row[:needed]
+            values.extend(_flatten_numeric(row))
+    return values
 
 
 def _delay_proxy(metadata, cell_id):

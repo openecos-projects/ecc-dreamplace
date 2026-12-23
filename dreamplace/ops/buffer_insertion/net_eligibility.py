@@ -1,4 +1,4 @@
-"""Clock identities excluded from data-net buffering, without changing GP/STA."""
+"""Identify nets unsuitable for single-driver operations without changing STA."""
 
 import torch
 
@@ -8,6 +8,23 @@ def decode_name(name):
 
 
 _decode_name = decode_name
+
+
+def bidirectional_port_nets(db):
+    """Find top-level ports with both launch and capture roles in PyDB.
+
+    A rebuilt placement carrier can keep only one direction in net_flat_arcs.
+    Both timing roles survive the rebuild. Only terminal NIs are ports.
+    """
+    ports = getattr(db, "num_terminal_NIs", 0)
+    if not ports:
+        return set()
+    both = set(db.start_points).intersection(db.end_points)
+    if not both:
+        return set()
+    first_port = len(db.node_names) - ports
+    nodes, nets = db.pin2node_map, db.pin2net_map
+    return {int(nets[pin]) for pin in both if nodes[pin] >= first_port and nets[pin] >= 0}
 
 
 def clock_net_ids(*owners):

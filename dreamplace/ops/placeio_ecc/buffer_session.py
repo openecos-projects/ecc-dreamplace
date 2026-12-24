@@ -146,7 +146,7 @@ class PlaceIOBufferSession:
                 "commit removals, refresh, then start a new session"
             )
         base_removals = list(self.overlay.base_removals)
-        actions = base_removals if base_removals else self.overlay.commit_actions()
+        actions = self.overlay.commit_actions()
         digest = action_digest(actions)
         if not actions:
             self.state = "committed"
@@ -182,7 +182,12 @@ class PlaceIOBufferSession:
                     "sizing": sizing_summary,
                 }
         if buffer_actions:
-            summary = dict(
+            from dreamplace.ops.physical_action.buffer_action import (
+                is_complete_buffer_commit,
+                normalize_buffer_commit_summary,
+            )
+
+            summary = normalize_buffer_commit_summary(
                 PlaceIOFunction.apply_buffer_actions(
                     self.raw_db,
                     buffer_actions,
@@ -191,8 +196,9 @@ class PlaceIOBufferSession:
                 or {}
             )
             status = str(summary.get("status") or "")
-            accepted = int(summary.get("accepted_count", 0) or 0) + len(resize_actions)
-            if status not in {"accepted", "ok"} or accepted != len(actions):
+            buffer_accepted = int(summary.get("accepted_count", 0) or 0)
+            accepted = buffer_accepted + len(resize_actions)
+            if not is_complete_buffer_commit(summary) or accepted != len(actions):
                 self.state = "commit_failed"
                 summary.update(
                     {
@@ -205,7 +211,12 @@ class PlaceIOBufferSession:
         else:
             summary = {
                 "status": "accepted",
+                "ok": True,
                 "accepted_count": len(resize_actions),
+                "requested_action_count": len(resize_actions),
+                "accepted_action_count": len(resize_actions),
+                "rejected_action_count": 0,
+                "failed_action_count": 0,
             }
             accepted = len(resize_actions)
 
@@ -224,13 +235,21 @@ class PlaceIOBufferSession:
             self._commit_summary = summary
             return dict(summary)
         self.base_pydb = new_pydb
+        inserted_count = (
+            0
+            if base_removals
+            else sum(1 for action in buffer_actions if action.get("action_kind") == "buffer_insert")
+        )
         summary.update(
             {
                 "status": "committed",
                 "action_digest": digest,
+                "requested_action_count": len(actions),
                 "accepted_count": accepted,
+                "accepted_action_count": accepted,
                 "removed_count": len(base_removals),
-                "inserted_count": 0 if base_removals else accepted,
+                "inserted_count": inserted_count,
+                "resized_count": len(resize_actions),
                 "refresh_generation": int(getattr(self.raw_db, "refresh_generation", 0) or 0),
                 "refresh": dict(refresh_summary or {}),
                 "pydb_replaced": self.raw_db.pydb is new_pydb,

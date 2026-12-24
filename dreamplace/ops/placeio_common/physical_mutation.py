@@ -189,7 +189,12 @@ class ECCBufferMutationBackend:
 
         import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
 
-        summary = dict(
+        from dreamplace.ops.physical_action.buffer_action import (
+            is_complete_buffer_commit,
+            normalize_buffer_commit_summary,
+        )
+
+        summary = normalize_buffer_commit_summary(
             placeio_ecc.PlaceIOFunction.apply_buffer_actions(
                 self.placedb.rawdb,
                 request.actions,
@@ -203,10 +208,7 @@ class ECCBufferMutationBackend:
                 "backend_capabilities": dict(self.caps),
             }
         )
-        if (
-            str(summary.get("status") or "") in {"accepted", "ok"}
-            and int(summary.get("accepted_action_count", 0) or 0) > 0
-        ):
+        if is_complete_buffer_commit(summary):
             summary.update(
                 {
                     "status": "accepted",

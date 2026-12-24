@@ -572,6 +572,13 @@ class BufferOverlay(NativeOverlayMetadata):
 
     def commit_actions(self):
         """Export final tree depths and physical load sets from native state."""
+        if self.base_removals:
+            if self.actions:
+                raise ValueError(
+                    "mixed base buffer removal and insert commit is not supported; "
+                    "commit removals, refresh, then start a new session"
+                )
+            return _json_safe(self.base_removals)
         resize_actions = [
             action for action in self.actions if action.get("action_kind") == "resize_cell"
         ]
@@ -720,8 +727,11 @@ class BufferOverlay(NativeOverlayMetadata):
         if not isinstance(action, Mapping):
             raise TypeError("buffer action must be a mapping")
         normalized = _json_safe(dict(action))
+        from dreamplace.ops.physical_action.buffer_action import parse_declared_buffer_pins
+
         kind = normalized.get("action_kind")
         if kind == "buffer_remove":
+            parse_declared_buffer_pins(normalized)
             if normalized.get("session_buffer_id") is None:
                 raise ValueError("buffer_remove requires session_buffer_id")
             normalized["session_buffer_id"] = int(normalized["session_buffer_id"])
@@ -749,6 +759,7 @@ class BufferOverlay(NativeOverlayMetadata):
             raise ValueError(
                 "the shadow buffer session accepts buffer_insert, buffer_remove, or resize_cell"
             )
+        parse_declared_buffer_pins(normalized)
         net_name = str(normalized.get("net_name", "") or "")
         if not net_name:
             raise ValueError("buffer action requires net_name")
@@ -1019,7 +1030,8 @@ class BufferOverlay(NativeOverlayMetadata):
         targets = [
             int(action["session_buffer_id"])
             for action in self.actions
-            if net_name is None or action.get("net_name") == net_name
+            if action.get("action_kind") == "buffer_insert"
+            and (net_name is None or action.get("net_name") == net_name)
         ]
         targets.reverse()
         if not targets:
@@ -1241,7 +1253,9 @@ class BufferOverlay(NativeOverlayMetadata):
             "base_removals": _json_safe(self.base_removals),
             "net_count": len(self.net_patches),
             "net_patches": _json_safe(self.net_patches),
-            "action_digest": action_digest(self.actions),
+            "action_digest": action_digest(
+                self.base_removals if self.base_removals and not self.actions else self.actions
+            ),
             "native_topology_events": _json_safe(self.native_topology_events),
             "projection_audit": _json_safe(self.projection_audit),
             "native_topologies": (

@@ -330,16 +330,19 @@ class PlaceIOFunction:
     def apply_buffer_actions(raw_db, actions, action_digest):
         if not raw_db.timing_enabled:
             raise RuntimeError("ECC backend does not support buffer commit")
+        from dreamplace.ops.physical_action.buffer_action import (
+            is_complete_buffer_commit,
+            normalize_buffer_commit_summary,
+        )
+
         try:
-            summary = dict(raw_db.pydb.apply_buffer_actions(list(actions), action_digest))
+            raw_summary = dict(raw_db.pydb.apply_buffer_actions(list(actions), action_digest))
         except AttributeError as exc:
             raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
-        for kind in ("accepted", "rejected", "failed"):
-            summary[f"{kind}_action_count"] = int(summary[f"{kind}_count"])
-        if (
-            str(summary.get("status") or "") in {"accepted", "ok"}
-            and int(summary.get("accepted_count", 0) or 0) > 0
-        ):
+        summary = normalize_buffer_commit_summary(raw_summary)
+        if "requested_action_count" not in summary:
+            summary["requested_action_count"] = len(actions)
+        if is_complete_buffer_commit(summary):
             PlaceIOFunction._promote(raw_db, supports_buffer_commit=True)
         return summary
 

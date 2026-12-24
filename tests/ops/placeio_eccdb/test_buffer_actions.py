@@ -355,6 +355,8 @@ def test_native_buffer_exception_reports_revision_change(live_backend, remove, m
     assert result["rejected_count"] == (0 if mutated else len(actions))
     assert result["topology_mutated"] is mutated
     assert result["requires_refresh"] is mutated
+    assert result["refresh_required"] is mutated
+    assert result["accepted_action_count"] == 0
     assert raw._timing_carrier_dirty is mutated
 
 
@@ -369,6 +371,8 @@ def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
     assert result["ok"] and result["status"] == ("accepted" if count else "skipped")
     assert result["removed_count"] == count
     assert result["accepted_count"] == result["failed_count"] == result["rejected_count"] == 0
+    assert result["accepted_action_count"] == count
+    assert raw.backend_caps.supports_buffer_commit == bool(count)
     assert result["removed_buffer_instance_names"] == ["u/buf"]
     assert result["committed_buffer_instance_names"] == []
     assert result["topology_mutated"] == result["requires_refresh"] == bool(count)
@@ -427,7 +431,10 @@ def test_direct_buffer_commit_rejects_bad_mode_before_any_write(live_backend, mo
 
 
 @pytest.mark.parametrize("engine", ["ecc", "eccdb"])
-def test_direct_eccdb_projection_and_commit_rebuild_topology(live_backend, engine):
+@pytest.mark.parametrize("remove", [False, True])
+def test_direct_eccdb_projection_and_commit_rebuild_topology(
+    live_backend, engine, remove
+):
     import torch
     from dreamplace.flows.discrete.buffer_commit import (
         commit_buffer_request_to_ecc, project_window_buffer_request,
@@ -438,7 +445,11 @@ def test_direct_eccdb_projection_and_commit_rebuild_topology(live_backend, engin
         rawdb=live_backend, backend_caps={"backend": engine},
         refresh_from_ecc_backend=Mock(return_value={"status": "ok"}),
     )
-    actions = [buffer_action("BUF", 0, "u/A")]
+    actions = (
+        [{"action_kind": "buffer_remove", "instance_name": "b0"}]
+        if remove
+        else [buffer_action("BUF", 0, "u/A")]
+    )
     lane = Mock()
     lane._current_state.return_value = SimpleNamespace(activation_param=torch.ones(1))
     lane.project.return_value = SimpleNamespace(projected_buffer_count=1)
@@ -449,9 +460,14 @@ def test_direct_eccdb_projection_and_commit_rebuild_topology(live_backend, engin
     request = project_window_buffer_request(owner, None, torch.zeros(2), iteration=1, reason="test")
     assert request.refresh_mode == "full_rebuild"
     result = commit_buffer_request_to_ecc(owner, placedb, params, request)
-    assert result["accepted_count"] == 1 and result["commit"]["removed_count"] == 0
+    assert result["accepted_count"] == 1
+    assert result["commit"]["removed_count"] == int(remove)
+    assert result["commit"]["accepted_count"] == int(not remove)
     assert live_backend.pydb.native_state_dirty
-    live_backend.session.apply_buffer_actions.assert_called_once()
+    if remove:
+        live_backend.session.remove_buffer_actions.assert_called_once_with(["b0"])
+    else:
+        live_backend.session.apply_buffer_actions.assert_called_once()
     placedb.refresh_from_ecc_backend.assert_called_once_with(
         refresh_mode="full_rebuild", rebuild_mode="full_rebuild"
     )

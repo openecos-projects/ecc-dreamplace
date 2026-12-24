@@ -826,15 +826,20 @@ class PlaceIOFunction:
         except AttributeError as exc:
             raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
         summary.setdefault("removed_count", 0)
-        for kind in ("accepted", "rejected", "failed"):
-            summary[f"{kind}_action_count"] = int(summary[f"{kind}_count"])
+        # ECCDB reports insertions and removals separately. Both change topology.
+        summary["accepted_action_count"] = int(summary["accepted_count"]) + int(
+            summary["removed_count"]
+        )
+        summary["rejected_action_count"] = int(summary["rejected_count"])
+        summary["failed_action_count"] = int(summary["failed_count"])
+        if "requires_refresh" in summary:
+            summary["refresh_required"] = summary["requires_refresh"]
         if (
-            str(summary.get("status") or "") in {"accepted", "ok"}
-            and int(summary.get("accepted_count", 0) or 0) > 0
+            summary.get("status") in {"accepted", "ok"}
+            and summary["accepted_action_count"] > 0
         ):
             PlaceIOFunction._promote(raw_db, supports_buffer_commit=True)
         return summary
-
 
     @staticmethod
     def read(params, data_manager):

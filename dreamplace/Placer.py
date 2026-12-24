@@ -1058,6 +1058,12 @@ class PlacementEngine:
 
         commit_status = str(commit_summary.get("status") or "unknown")
         if commit_status in {"blocked", "failed", "unsupported"}:
+            # Both ECCDB backend names can report a failed write that advanced the DB revision.
+            dirty_eccdb = (
+                commit_status == "failed"
+                and commit_summary.get("backend") in ("ecc", "eccdb")
+                and bool(commit_summary.get("topology_mutated"))
+            )
             outer_result = dict(outer_result)
             outer_result.update(
                 {
@@ -1065,8 +1071,8 @@ class PlacementEngine:
                     "reason": str(
                         commit_summary.get("reason") or "buffer_commit_failed"
                     ),
-                    "topology_mutated": False,
-                    "refresh_required": False,
+                    "topology_mutated": dirty_eccdb,
+                    "refresh_required": dirty_eccdb,
                     "continuation_policy": "terminate_outer_flow",
                 }
             )

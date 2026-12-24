@@ -4660,6 +4660,31 @@ class MacroPlaceDB(object):
         result[:] = converted
         return result
 
+    @staticmethod
+    def _as_variable_bytes_array(values):
+        """Store variable-length byte names without fixed-width |S<max_len> padding."""
+
+        if values is None:
+            return np.empty((0,), dtype=object)
+        converted = [
+            value.encode("utf-8")
+            if isinstance(value, str)
+            else (
+                value
+                if type(value) is bytes
+                else (
+                    bytes(value)
+                    if isinstance(value, (bytes, bytearray, memoryview))
+                    else str(value).encode("utf-8")
+                )
+            )
+            for value in values
+        ]
+        result = np.empty(len(converted), dtype=object)
+        if converted:
+            result[:] = converted
+        return result
+
     def initialize_from_rawdb(self, pydb, params, *, incremental_topology=False):
         """
         @brief initialize data members from raw database 
@@ -4720,7 +4745,7 @@ class MacroPlaceDB(object):
             self._decode_name(name): node_id
             for name, node_id in pydb.node_name2id_map.items()
         }
-        self.node_names = np.array(pydb.node_names, dtype=np.bytes_)
+        self.node_names = self._as_variable_bytes_array(pydb.node_names)
         # If the placer directly takes a global placement solution,
         # the cell positions may still be floating point numbers.
         # It is not good to use the place_io OP to round the positions.
@@ -4747,10 +4772,10 @@ class MacroPlaceDB(object):
         # BUG all the pin offsets are -1
         self.pin_offset_x = np.array(pydb.pin_offset_x, dtype=self.dtype)
         self.pin_offset_y = np.array(pydb.pin_offset_y, dtype=self.dtype)
-        self.pin_names = np.array(pydb.pin_names, dtype=np.bytes_)
+        self.pin_names = self._as_variable_bytes_array(pydb.pin_names)
         self.net_name2id_map = pydb.net_name2id_map
         self.pin_name2id_map = getattr(pydb, "pin_name2id_map", {})
-        self.net_names = np.array(pydb.net_names, dtype=np.bytes_)
+        self.net_names = self._as_variable_bytes_array(pydb.net_names)
         self.clock_net_names = tuple(
             name.decode("utf-8") if isinstance(name, bytes) else str(name)
             for name in getattr(pydb, "clock_net_names", [])
@@ -4867,8 +4892,8 @@ class MacroPlaceDB(object):
             self.clk_pin_f_aat = np.array(pydb.clk_pin_f_aat, dtype=self.dtype)
             self.clk_pin_rtran = np.array(pydb.clk_pin_rtran, dtype=self.dtype)
             self.clk_pin_ftran = np.array(pydb.clk_pin_ftran, dtype=self.dtype)
-            self.clk_pin_names = np.array(
-                pydb.clk_pin_names, dtype=np.bytes_)
+            self.clk_pin_names = self._as_variable_bytes_array(
+                pydb.clk_pin_names)
             self.flat_inst_arcs_by_level = np.array(
                 getattr(pydb, "flat_inst_arcs_by_level", []), dtype=np.int32)
             self.flat_inst_arcs_by_level_start = np.array(

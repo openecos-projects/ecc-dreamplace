@@ -173,6 +173,11 @@ class TopologyRows:
         return rows
 
 
+def _native_revision(backend):
+    revision = getattr(getattr(backend, "database", None), "revision", None)
+    return revision() if callable(revision) else revision
+
+
 class ColumnarPlaceTable(TopologyRows):
     def __init__(self, geometry, timing, backend):
         self.geometry = geometry
@@ -297,11 +302,28 @@ class ColumnarPlaceTable(TopologyRows):
     def write_macro_placement_back(self, x, y):
         return self.backend.session.apply_placement(x, y, "macro")
 
+    def _native_write_error(self, revision_before, count, error):
+        revision_after = _native_revision(self.backend) if revision_before is not None else None
+        mutated = revision_after is not None and revision_after != revision_before
+        if mutated:
+            self.backend._timing_carrier_dirty = True
+        return {
+            "ok": False,
+            "status": "failed" if mutated else "rejected",
+            "accepted_count": 0,
+            "failed_count": count if mutated else 0,
+            "rejected_count": 0 if mutated else count,
+            "topology_mutated": mutated,
+            "requires_refresh": mutated,
+            "message": str(error),
+        }
+
     def apply_sizing(self, nodes, names):
+        revision_before = _native_revision(self.backend)
         try:
             accepted = self.backend.session.apply_sizing(nodes, names)
         except (ValueError, RuntimeError) as error:
-            return {"ok": False, "accepted_count": 0, "rejected_count": len(nodes), "message": str(error)}
+            return self._native_write_error(revision_before, len(nodes), error)
         if accepted > 0:
             self.backend._timing_carrier_dirty = True
         return {"ok": True, "accepted_count": accepted, "rejected_count": 0, "requires_refresh": bool(accepted)}
@@ -309,6 +331,7 @@ class ColumnarPlaceTable(TopologyRows):
     def apply_buffer_actions(self, actions, action_digest):
         from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
 
+        revision_before = None
         try:
             if _action_digest(actions) != action_digest:
                 raise ValueError("buffer action digest mismatch")
@@ -319,17 +342,19 @@ class ColumnarPlaceTable(TopologyRows):
                 instance_names = [action["instance_name"] for action in actions]
                 if not all(isinstance(name, str) and name.strip() for name in instance_names):
                     raise ValueError("buffer_remove requires a nonblank string instance_name")
+                revision_before = _native_revision(self.backend)
                 removed = int(self.backend.session.remove_buffer_actions(instance_names))
             elif kinds == {"buffer_insert"}:
                 native = self.backend.buffer_actions(actions)
                 session = self.backend.session
-                accepted = session.apply_buffer_actions(native, session.buffer_action_digest(native))
+                digest = session.buffer_action_digest(native)
+                revision_before = _native_revision(self.backend)
+                accepted = session.apply_buffer_actions(native, digest)
             elif kinds:
                 raise ValueError("mixed or unsupported placement buffer actions")
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
-            return {"ok": False, "status": "rejected", "accepted_count": 0, "removed_count": 0,
-                    "failed_count": 0, "rejected_count": len(actions), "topology_mutated": False,
-                    "requires_refresh": False, "message": str(error)}
+            summary = self._native_write_error(revision_before, len(actions), error)
+            return {**summary, "removed_count": 0}
         mutated = bool(accepted or removed)
         if mutated:
             self.backend._timing_carrier_dirty = True

@@ -326,6 +326,38 @@ def live_backend(backend):
     return backend
 
 
+@pytest.mark.parametrize("remove", [False, True])
+@pytest.mark.parametrize("mutated", [False, True])
+def test_native_buffer_exception_reports_revision_change(live_backend, remove, mutated):
+    raw = live_backend
+    raw.database.revision = 0
+    if remove:
+        actions = [{"action_kind": "buffer_remove", "instance_name": name} for name in ("b0", "b1")]
+        write = raw.session.remove_buffer_actions
+    else:
+        actions = [buffer_action("BUF", 0, pin) for pin in ("u0/A", "u1/A")]
+        write = raw.session.apply_buffer_actions
+
+    def fail(*args):
+        if mutated:
+            raw.database.revision += 1
+        raise RuntimeError("native buffer error")
+
+    write.side_effect = fail
+    result = PlaceIOFunction.apply_buffer_actions(raw, actions, _action_digest(actions))
+
+    write.assert_called_once()
+    assert result["ok"] is False
+    assert result["message"] == "native buffer error"
+    assert result["status"] == ("failed" if mutated else "rejected")
+    assert result["accepted_count"] == result["removed_count"] == 0
+    assert result["failed_count"] == (len(actions) if mutated else 0)
+    assert result["rejected_count"] == (0 if mutated else len(actions))
+    assert result["topology_mutated"] is mutated
+    assert result["requires_refresh"] is mutated
+    assert raw._timing_carrier_dirty is mutated
+
+
 @pytest.mark.parametrize("count", [0, 1])
 def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
     raw = live_backend

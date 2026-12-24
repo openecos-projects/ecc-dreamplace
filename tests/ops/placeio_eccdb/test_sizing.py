@@ -8,6 +8,36 @@ from dreamplace.ops.placeio_eccdb import place_io
 from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
 
 
+@pytest.mark.parametrize(
+    "before,after,mutated",
+    [(3, 3, False), (3, 4, True), (None, 4, False), (3, None, False)],
+)
+def test_native_sizing_exception_reports_revision_change(before, after, mutated):
+    revision = Mock(return_value=before)
+
+    def fail(nodes, names):
+        revision.return_value = after
+        raise ValueError("native sizing error")
+
+    backend = SimpleNamespace(
+        database=SimpleNamespace(revision=revision),
+        session=SimpleNamespace(apply_sizing=fail),
+        _timing_carrier_dirty=False,
+    )
+    table = place_io.ColumnarPlaceTable(None, None, backend)
+    result = table.apply_sizing([0, 1], ["X2", "X3"])
+
+    assert result["ok"] is False
+    assert result["message"] == "native sizing error"
+    assert result["status"] == ("failed" if mutated else "rejected")
+    assert result["accepted_count"] == 0
+    assert result["failed_count"] == (2 if mutated else 0)
+    assert result["rejected_count"] == (0 if mutated else 2)
+    assert result["topology_mutated"] is mutated
+    assert result["requires_refresh"] is mutated
+    assert backend._timing_carrier_dirty is mutated
+
+
 @pytest.fixture
 def sizing_backend(monkeypatch):
     monkeypatch.delenv("ECC_REPLAY_CAPTURE_DIR", raising=False)

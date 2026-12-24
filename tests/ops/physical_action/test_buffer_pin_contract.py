@@ -6,9 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from dreamplace.ops.buffer_insertion.buffer_library import _positive_input_cap
+from dreamplace.ops.buffer_insertion.buffer_library import (
+    _positive_input_cap,
+    resolve_buffer_libpin_indices,
+)
 from dreamplace.ops.buffer_insertion.contract import BufferFamilyContract
 from dreamplace.ops.physical_action.buffer_action import (
+    finalize_buffer_commit_summary,
     is_complete_buffer_commit,
     normalize_buffer_commit_summary,
     parse_declared_buffer_pins,
@@ -354,3 +358,184 @@ def test_map_buffer_actions_attaches_canonical_pins_and_rejects_non_buffer():
             },
             pydb,
         )
+
+
+@pytest.mark.parametrize(
+    "bad_summary",
+    [
+        {"status": "accepted", "ok": True, "action_count": True, "accepted_count": True},
+        {"status": "accepted", "ok": True, "action_count": 1.9, "accepted_count": 1.9},
+        {"status": "accepted", "ok": True, "action_count": 1.0, "accepted_count": 1.0},
+        {"status": "accepted", "ok": True, "action_count": "1", "accepted_count": "1"},
+        {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": None,
+            "action_count": 1,
+            "accepted_action_count": 1,
+        },
+        {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": 1,
+            "accepted_action_count": 1,
+            "rejected_count": 0.5,
+        },
+    ],
+)
+def test_strict_buffer_commit_validation_rejects_malformed_counts(bad_summary):
+    normalized, complete = finalize_buffer_commit_summary(bad_summary, expected_count=1)
+    assert complete is False
+    assert normalized["status"] == "failed"
+    assert normalized["ok"] is False
+    assert normalized["refresh_required"] is False
+    assert normalized["requires_refresh"] is False
+
+
+def test_finalize_downgrades_skipped_for_nonempty_batch_and_preserves_empty_skip():
+    downgraded, complete = finalize_buffer_commit_summary(
+        {"status": "skipped", "ok": True}, expected_count=2
+    )
+    assert complete is False
+    assert downgraded["status"] == "failed"
+    assert downgraded["ok"] is False
+
+    empty, empty_complete = finalize_buffer_commit_summary(
+        {"status": "skipped"}, expected_count=0
+    )
+    assert empty_complete is False
+    assert empty["status"] == "skipped"
+
+
+def test_ecc_mutation_backend_rejects_batch_size_mismatch_without_writing_def_or_verilog(
+    monkeypatch,
+):
+    import dreamplace.ops.placeio_common.physical_mutation as physical_mutation
+    from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
+    from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend
+
+    actions = (
+        {"action_id": 0, "action_kind": "buffer_insert"},
+        {"action_id": 1, "action_kind": "buffer_insert"},
+    )
+    request = SimpleNamespace(
+        actions=actions,
+        action_digest=_action_digest(actions),
+        commit_enabled=True,
+        is_noop=False,
+        committed_def_path="/tmp/should_not_write.def",
+        committed_verilog_path="/tmp/should_not_write.v",
+    )
+    def_calls = []
+    verilog_calls = []
+    placedb = SimpleNamespace(
+        rawdb=SimpleNamespace(
+            timing_enabled=True,
+            module=SimpleNamespace(verilog_save=lambda path: verilog_calls.append(path)),
+        )
+    )
+    backend = ECCBufferMutationBackend(placedb, {"backend": "ecc"})
+    monkeypatch.setattr(
+        physical_mutation,
+        "write_native_def",
+        lambda _placedb, path: def_calls.append(path),
+    )
+    monkeypatch.setattr(
+        PlaceIOFunction,
+        "apply_buffer_actions",
+        staticmethod(
+            lambda _db, _actions, _digest: {
+                "status": "accepted",
+                "ok": True,
+                "action_count": 1,
+                "accepted_count": 1,
+                "rejected_count": 0,
+                "failed_count": 0,
+            }
+        ),
+    )
+    res = backend.commit_buffers(request)
+    assert res["status"] == "failed"
+    assert res["ok"] is False
+    assert res["refresh_required"] is False
+    assert res["requires_refresh"] is False
+    assert def_calls == []
+    assert verilog_calls == []
+
+
+def test_apply_repair_design_rejects_incomplete_accepted_buffer_commit_and_skips_refresh(
+    monkeypatch,
+):
+    import dreamplace.ops.placeio_ecc.timing_carrier as timing_carrier
+
+    refresh_calls = []
+    pydb = SimpleNamespace(timing_schema_version=2, flat_libcell_names=["BUFX2"])
+    raw_db = SimpleNamespace(timing_enabled=True, pydb=pydb)
+
+    monkeypatch.setattr(timing_carrier, "require_carrier_schema", lambda _p: None)
+    monkeypatch.setattr(
+        timing_carrier,
+        "refresh_python_timing_carrier",
+        lambda _db: refresh_calls.append(True) or (pydb, {"status": "ok"}),
+    )
+    monkeypatch.setattr(
+        PlaceIOFunction,
+        "apply_buffer_actions",
+        staticmethod(
+            lambda _db, _actions, _digest: {
+                "status": "accepted",
+                "ok": True,
+                "action_count": 2,
+                "accepted_count": 1,
+                "rejected_count": 1,
+                "failed_count": 0,
+            }
+        ),
+    )
+
+    result = PlaceIOFunction.apply_repair_design(
+        raw_db,
+        {
+            "resizes": [],
+            "actions": [
+                {"action_kind": "buffer_insert", "net_name": "n0"},
+                {"action_kind": "buffer_insert", "net_name": "n1"},
+            ],
+        },
+        refresh=True,
+    )
+    assert result["status"] == "buffer_rejected"
+    assert result["buffer"]["status"] == "failed"
+    assert result["buffer"]["ok"] is False
+    assert result["buffer"]["refresh_required"] is False
+    assert result["refresh"] == {"status": "skipped"}
+    assert refresh_calls == []
+
+
+def test_resolve_buffer_libpin_indices_rejects_conflicts_and_contradictions():
+    metadata = SimpleNamespace(
+        cell_id_2_libpin_id_start=[0, 2],
+        flat_lib_pin_names=["Z", "I"],
+        buffer_master_pins=[("I", "Z")],
+    )
+    assert resolve_buffer_libpin_indices(metadata, 0) == (1, 0)
+    assert resolve_buffer_libpin_indices(metadata, 0, pin_pair=("I", "Z")) == (1, 0)
+
+    with pytest.raises(ValueError, match="conflicting canonical buffer pin pairs"):
+        resolve_buffer_libpin_indices(metadata, 0, pin_pair=("A", "Y"))
+
+    missing_pin_meta = SimpleNamespace(
+        cell_id_2_libpin_id_start=[0, 2],
+        flat_lib_pin_names=["A", "Y"],
+        buffer_master_pins=[("I", "Z")],
+    )
+    with pytest.raises(ValueError, match="expected 1 canonical input pin"):
+        resolve_buffer_libpin_indices(missing_pin_meta, 0)
+
+    dup_pin_meta = SimpleNamespace(
+        cell_id_2_libpin_id_start=[0, 3],
+        flat_lib_pin_names=["I", "I", "Z"],
+        buffer_master_pins=[("I", "Z")],
+    )
+    with pytest.raises(ValueError, match="expected 1 canonical input pin"):
+        resolve_buffer_libpin_indices(dup_pin_meta, 0)

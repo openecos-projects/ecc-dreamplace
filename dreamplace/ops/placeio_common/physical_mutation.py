@@ -190,17 +190,17 @@ class ECCBufferMutationBackend:
         import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
 
         from dreamplace.ops.physical_action.buffer_action import (
-            is_complete_buffer_commit,
-            normalize_buffer_commit_summary,
+            finalize_buffer_commit_summary,
         )
 
-        summary = normalize_buffer_commit_summary(
+        summary, complete = finalize_buffer_commit_summary(
             placeio_ecc.PlaceIOFunction.apply_buffer_actions(
                 self.placedb.rawdb,
                 request.actions,
                 request.action_digest,
             )
-            or {}
+            or {},
+            expected_count=len(request.actions),
         )
         summary.update(
             {
@@ -208,7 +208,7 @@ class ECCBufferMutationBackend:
                 "backend_capabilities": dict(self.caps),
             }
         )
-        if is_complete_buffer_commit(summary):
+        if complete:
             summary.update(
                 {
                     "status": "accepted",
@@ -226,15 +226,6 @@ class ECCBufferMutationBackend:
                 self.placedb.rawdb
             )
             summary["backend_capabilities"] = dict(self.placedb.backend_caps)
-        elif str(summary.get("status") or "") in {"accepted", "ok"}:
-            summary.update(
-                {
-                    "status": "failed",
-                    "ok": False,
-                    "refresh_required": False,
-                    "reason": "incomplete_buffer_commit",
-                }
-            )
         return summary
 
     def refresh(self, *, refresh_mode, rebuild_mode):

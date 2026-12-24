@@ -331,18 +331,22 @@ class PlaceIOFunction:
         if not raw_db.timing_enabled:
             raise RuntimeError("ECC backend does not support buffer commit")
         from dreamplace.ops.physical_action.buffer_action import (
-            is_complete_buffer_commit,
-            normalize_buffer_commit_summary,
+            finalize_buffer_commit_summary,
         )
 
+        action_list = list(actions)
         try:
-            raw_summary = dict(raw_db.pydb.apply_buffer_actions(list(actions), action_digest))
+            raw_summary = dict(
+                raw_db.pydb.apply_buffer_actions(action_list, action_digest) or {}
+            )
         except AttributeError as exc:
             raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
-        summary = normalize_buffer_commit_summary(raw_summary)
-        if "requested_action_count" not in summary:
-            summary["requested_action_count"] = len(actions)
-        if is_complete_buffer_commit(summary):
+        summary, complete = finalize_buffer_commit_summary(
+            raw_summary,
+            expected_count=len(action_list),
+            fill_missing_requested=True,
+        )
+        if complete:
             PlaceIOFunction._promote(raw_db, supports_buffer_commit=True)
         return summary
 
@@ -406,10 +410,14 @@ class PlaceIOFunction:
 
         buffer_summary = {"status": "skipped", "accepted_count": 0}
         if actions:
+            from dreamplace.ops.physical_action.buffer_action import (
+                finalize_buffer_commit_summary,
+            )
+
             from .buffer_session import action_digest
 
             with measure_phase(profile, "native_buffer_commit_ms"):
-                buffer_summary = dict(
+                raw_buffer_summary = dict(
                     PlaceIOFunction.apply_buffer_actions(
                         raw_db,
                         actions,
@@ -417,9 +425,13 @@ class PlaceIOFunction:
                     )
                     or {}
                 )
+            buffer_summary, buffer_complete = finalize_buffer_commit_summary(
+                raw_buffer_summary,
+                expected_count=len(actions),
+            )
             if profile is not None:
                 profile.commits["buffer"] = buffer_summary
-            if str(buffer_summary.get("status") or "") not in {"accepted", "ok"}:
+            if not buffer_complete:
                 return {
                     "status": "buffer_rejected",
                     "sizing": dict(sizing_summary),

@@ -46,39 +46,103 @@ def attach_declared_buffer_pins(
     return action
 
 
+_COUNT_KEY_PAIRS = (
+    ("requested_action_count", "action_count"),
+    ("accepted_action_count", "accepted_count"),
+    ("rejected_action_count", "rejected_count"),
+    ("failed_action_count", "failed_count"),
+)
+
+
+def parse_nonnegative_int(value: Any) -> int | None:
+    """Return value iff it is a strict nonnegative int (rejecting bool and float)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value >= 0 else None
+
+
+def commit_count(
+    summary: Mapping[str, Any],
+    canonical_key: str,
+    legacy_key: str,
+    *,
+    default: int | None = None,
+) -> int | None:
+    """Read one buffer commit count with strict canonical precedence."""
+    if canonical_key in summary:
+        return parse_nonnegative_int(summary[canonical_key])
+    if legacy_key in summary:
+        return parse_nonnegative_int(summary[legacy_key])
+    return default
+
+
 def normalize_buffer_commit_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
-    """Normalize native buffer transaction counts into canonical *_action_count fields."""
+    """Normalize native buffer transaction counts into canonical *_action_count fields.
+
+    Preserves malformed values so downstream completeness checks reject them instead
+    of coercing or defaulting them away.
+    """
     normalized = dict(summary or {})
-    if (
-        "requested_action_count" in normalized
-        and normalized["requested_action_count"] is not None
-    ):
-        normalized["requested_action_count"] = int(normalized["requested_action_count"])
-    elif "action_count" in normalized and normalized["action_count"] is not None:
-        normalized["requested_action_count"] = int(normalized["action_count"])
-    for kind in ("accepted", "rejected", "failed"):
-        count_key = f"{kind}_count"
-        action_key = f"{kind}_action_count"
-        if action_key in normalized and normalized[action_key] is not None:
-            normalized[action_key] = int(normalized[action_key])
-        elif count_key in normalized and normalized[count_key] is not None:
-            normalized[action_key] = int(normalized[count_key])
+    for canonical_key, legacy_key in _COUNT_KEY_PAIRS:
+        if canonical_key in normalized:
+            continue
+        if legacy_key in normalized:
+            normalized[canonical_key] = normalized[legacy_key]
     return normalized
 
 
-def is_complete_buffer_commit(summary: Mapping[str, Any]) -> bool:
+def is_complete_buffer_commit(
+    summary: Mapping[str, Any],
+    *,
+    expected_count: int | None = None,
+) -> bool:
     """Return True iff a non-empty atomic buffer commit succeeded completely."""
     status = str(summary.get("status") or "")
     if status not in {"accepted", "ok"}:
         return False
     if summary.get("ok") is False:
         return False
-    raw_requested = summary.get("requested_action_count", summary.get("action_count"))
-    raw_accepted = summary.get("accepted_action_count", summary.get("accepted_count"))
-    if raw_requested is None or raw_accepted is None:
+    requested = commit_count(summary, "requested_action_count", "action_count")
+    accepted = commit_count(summary, "accepted_action_count", "accepted_count")
+    rejected = commit_count(summary, "rejected_action_count", "rejected_count", default=0)
+    failed = commit_count(summary, "failed_action_count", "failed_count", default=0)
+    if requested is None or accepted is None or rejected is None or failed is None:
         return False
-    requested = int(raw_requested)
-    accepted = int(raw_accepted)
-    rejected = int(summary.get("rejected_action_count", summary.get("rejected_count", 0)) or 0)
-    failed = int(summary.get("failed_action_count", summary.get("failed_count", 0)) or 0)
+    if expected_count is not None:
+        if expected_count <= 0 or requested != expected_count or accepted != expected_count:
+            return False
     return requested > 0 and accepted == requested and rejected == 0 and failed == 0
+
+
+def finalize_buffer_commit_summary(
+    summary: Mapping[str, Any],
+    *,
+    expected_count: int | None = None,
+    fill_missing_requested: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """Normalize and enforce completeness for a buffer commit summary.
+
+    When ``fill_missing_requested`` is True (intended exclusively for the native
+    ``PlaceIOFunction.apply_buffer_actions`` boundary), an omitted requested count
+    is populated from ``expected_count`` only when both aliases are absent.
+    """
+    normalized = normalize_buffer_commit_summary(summary)
+    if (
+        fill_missing_requested
+        and expected_count is not None
+        and "requested_action_count" not in normalized
+        and "action_count" not in normalized
+    ):
+        normalized["requested_action_count"] = expected_count
+    complete = is_complete_buffer_commit(normalized, expected_count=expected_count)
+    if not complete and (expected_count is None or expected_count > 0):
+        status = str(normalized.get("status") or "")
+        if status in {"accepted", "ok"} or (
+            status == "skipped" and expected_count is not None and expected_count > 0
+        ):
+            normalized["status"] = "failed"
+            normalized["reason"] = normalized.get("reason") or "incomplete_buffer_commit"
+        normalized["ok"] = False
+        normalized["refresh_required"] = False
+        normalized["requires_refresh"] = False
+    return normalized, complete

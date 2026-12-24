@@ -275,27 +275,105 @@ def _combine_lut_status(statuses):
     return combined
 
 
-def _positive_input_cap(metadata, cell_id):
+_UNRESOLVED = object()
+
+
+def _normalize_pin_pair(raw_pair, *, label):
+    if not isinstance(raw_pair, (tuple, list)) or len(raw_pair) != 2:
+        raise ValueError(f"{label} must contain exactly (input_pin, output_pin)")
+    pin_in, pin_out = raw_pair[0], raw_pair[1]
+    if not isinstance(pin_in, str) or not pin_in.strip():
+        raise ValueError(f"{label} input pin must be a non-empty string")
+    if not isinstance(pin_out, str) or not pin_out.strip():
+        raise ValueError(f"{label} output pin must be a non-empty string")
+    if pin_in == pin_out:
+        raise ValueError(f"{label} input and output pins must differ")
+    return pin_in, pin_out
+
+
+def resolve_buffer_libpin_indices(metadata, cell_id, *, pin_pair=None):
+    """Resolve canonical (input_pin_id, output_pin_id) libpin indices for a buffer cell.
+
+    Returns ``None`` only when no canonical pin declaration is available or when
+    ``flat_lib_pin_names`` is absent/empty (allowing legacy heuristic fallback).
+    Raises ``ValueError`` when declared pairs conflict or contradict the available
+    pin name slice.
+    """
     pin_start = [int(value) for value in _as_list(getattr(metadata, "cell_id_2_libpin_id_start", []))]
-    pin_caps = [float(value) for value in _as_list(getattr(metadata, "flat_lib_pin_cap", []))]
-    pin_names = [str(value) for value in _as_list(getattr(metadata, "flat_lib_pin_names", []))]
-    raw_buffer_pins = getattr(metadata, "buffer_master_pins", None)
-    buffer_pins = _as_list(raw_buffer_pins) if raw_buffer_pins is not None else []
     cell_id = int(cell_id)
     if cell_id < 0 or cell_id + 1 >= len(pin_start):
         raise ValueError(f"missing libpin range for cell_id={cell_id}")
     begin = int(pin_start[cell_id])
     end = int(pin_start[cell_id + 1])
-    if 0 <= cell_id < len(buffer_pins) and buffer_pins[cell_id] is not None and pin_names and end <= len(pin_names):
-        expected_input = str(buffer_pins[cell_id][0])
-        for idx in range(begin, min(end, len(pin_caps))):
-            if pin_names[idx] == expected_input:
-                cap = float(pin_caps[idx])
-                if cap > 0.0 and math.isfinite(cap):
-                    return cap
-                raise ValueError(
-                    f"non-positive input cap for canonical pin {expected_input!r} on cell_id={cell_id}"
-                )
+    if begin < 0 or end < begin:
+        raise ValueError(f"malformed libpin range [{begin}, {end}) for cell_id={cell_id}")
+
+    native_pair = None
+    raw_buffer_pins = getattr(metadata, "buffer_master_pins", None)
+    buffer_pins = _as_list(raw_buffer_pins) if raw_buffer_pins is not None else []
+    if 0 <= cell_id < len(buffer_pins) and buffer_pins[cell_id] is not None:
+        native_pair = _normalize_pin_pair(
+            buffer_pins[cell_id],
+            label=f"metadata.buffer_master_pins[{cell_id}]",
+        )
+    artifact_pair = (
+        _normalize_pin_pair(pin_pair, label=f"contract pin pair for cell_id={cell_id}")
+        if pin_pair is not None
+        else None
+    )
+    if native_pair is not None and artifact_pair is not None and native_pair != artifact_pair:
+        raise ValueError(
+            f"conflicting canonical buffer pin pairs for cell_id={cell_id}: "
+            f"{native_pair!r} vs {artifact_pair!r}"
+        )
+    declared_pair = native_pair if native_pair is not None else artifact_pair
+    if declared_pair is None:
+        return None
+
+    pin_names = [str(value) for value in _as_list(getattr(metadata, "flat_lib_pin_names", []))]
+    if not pin_names:
+        return None
+    if end > len(pin_names):
+        raise ValueError(
+            f"libpin range [{begin}, {end}) exceeds flat_lib_pin_names length {len(pin_names)} "
+            f"for cell_id={cell_id}"
+        )
+    expected_in, expected_out = declared_pair
+    in_matches = [idx for idx in range(begin, end) if pin_names[idx] == expected_in]
+    out_matches = [idx for idx in range(begin, end) if pin_names[idx] == expected_out]
+    if len(in_matches) != 1:
+        raise ValueError(
+            f"expected 1 canonical input pin {expected_in!r} for cell_id={cell_id}, "
+            f"found {len(in_matches)}"
+        )
+    if len(out_matches) != 1:
+        raise ValueError(
+            f"expected 1 canonical output pin {expected_out!r} for cell_id={cell_id}, "
+            f"found {len(out_matches)}"
+        )
+    return in_matches[0], out_matches[0]
+
+
+def _positive_input_cap(metadata, cell_id, *, pin_pair=None, pin_indices=_UNRESOLVED):
+    pin_start = [int(value) for value in _as_list(getattr(metadata, "cell_id_2_libpin_id_start", []))]
+    pin_caps = [float(value) for value in _as_list(getattr(metadata, "flat_lib_pin_cap", []))]
+    cell_id = int(cell_id)
+    if cell_id < 0 or cell_id + 1 >= len(pin_start):
+        raise ValueError(f"missing libpin range for cell_id={cell_id}")
+    begin = int(pin_start[cell_id])
+    end = int(pin_start[cell_id + 1])
+    if pin_indices is _UNRESOLVED:
+        pin_indices = resolve_buffer_libpin_indices(metadata, cell_id, pin_pair=pin_pair)
+    if pin_indices is not None:
+        in_idx = int(pin_indices[0])
+        if in_idx < 0 or in_idx >= len(pin_caps):
+            raise ValueError(
+                f"canonical input pin index {in_idx} outside flat_lib_pin_cap for cell_id={cell_id}"
+            )
+        cap = float(pin_caps[in_idx])
+        if cap > 0.0 and math.isfinite(cap):
+            return cap
+        raise ValueError(f"non-positive input cap for canonical input pin on cell_id={cell_id}")
     caps = [
         float(pin_caps[idx])
         for idx in range(begin, min(end, len(pin_caps)))
@@ -678,13 +756,16 @@ def build_buffer_library_from_metadata(metadata, contract_artifact):
         raise ValueError("buffer legal cell table is empty")
     if len(legal_main_type_indices) != len(legal_cell_ids):
         raise ValueError("buffer main type table does not match legal cell table")
+    if legal_buffer_pin_pairs and len(legal_buffer_pin_pairs) != len(legal_cell_ids):
+        raise ValueError("buffer pin pair table does not match legal cell table")
 
     library = {}
     delay_source_counts = {}
     for bsu, cell_id in enumerate(legal_cell_ids):
         master_name = legal_master_names[bsu] if bsu < len(legal_master_names) else ""
         size_value = legal_size_values[bsu] if bsu < len(legal_size_values) else float(bsu)
-        input_cap = _positive_input_cap(metadata, cell_id)
+        pin_pair = legal_buffer_pin_pairs[bsu] if legal_buffer_pin_pairs else None
+        input_cap = _positive_input_cap(metadata, cell_id, pin_pair=pin_pair)
         try:
             delay, delay_source = lookup_buffer_delay_from_metadata(
                 metadata,

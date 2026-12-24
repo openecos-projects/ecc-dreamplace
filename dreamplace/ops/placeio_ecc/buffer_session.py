@@ -183,31 +183,42 @@ class PlaceIOBufferSession:
                 }
         if buffer_actions:
             from dreamplace.ops.physical_action.buffer_action import (
-                is_complete_buffer_commit,
-                normalize_buffer_commit_summary,
+                commit_count,
+                finalize_buffer_commit_summary,
             )
 
-            summary = normalize_buffer_commit_summary(
+            summary, complete = finalize_buffer_commit_summary(
                 PlaceIOFunction.apply_buffer_actions(
                     self.raw_db,
                     buffer_actions,
                     action_digest(buffer_actions) if resize_actions else digest,
                 )
-                or {}
+                or {},
+                expected_count=len(buffer_actions),
             )
-            status = str(summary.get("status") or "")
-            buffer_accepted = int(summary.get("accepted_count", 0) or 0)
-            accepted = buffer_accepted + len(resize_actions)
-            if not is_complete_buffer_commit(summary) or accepted != len(actions):
+            buffer_accepted = commit_count(
+                summary, "accepted_action_count", "accepted_count", default=0
+            )
+            if not complete or buffer_accepted is None:
                 self.state = "commit_failed"
+                native_db_mutated = (
+                    bool(resize_actions)
+                    or (buffer_accepted is not None and buffer_accepted > 0)
+                    or bool(summary.get("native_db_mutated"))
+                    or bool(summary.get("topology_mutated"))
+                )
                 summary.update(
                     {
-                        "status": status or "rejected",
+                        "status": "rejected" if summary.get("status") == "rejected" else "failed",
+                        "ok": False,
                         "action_digest": digest,
-                        "native_db_mutated": accepted > 0,
+                        "native_db_mutated": native_db_mutated,
+                        "refresh_required": False,
+                        "requires_refresh": False,
                     }
                 )
                 return summary
+            accepted = buffer_accepted + len(resize_actions)
         else:
             summary = {
                 "status": "accepted",

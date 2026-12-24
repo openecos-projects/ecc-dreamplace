@@ -204,6 +204,70 @@ def test_apply_buffer_actions_normalizes_requested_count_and_checks_completeness
     assert result["requested_action_count"] == 1
     assert result["accepted_action_count"] == 1
 
+    direct_b1 = normalize_buffer_commit_summary(
+        {
+            "status": "accepted",
+            "action_count": 0,
+            "requested_action_count": 3,
+            "accepted_action_count": 3,
+            "direct_commit_after_b1": True,
+        }
+    )
+    assert direct_b1["requested_action_count"] == 3
+    assert is_complete_buffer_commit(direct_b1)
+    assert not is_complete_buffer_commit({"status": "accepted", "ok": True, "accepted_action_count": 3})
+
+
+def test_ecc_mutation_backend_downgrades_incomplete_accepted_summary(monkeypatch):
+    from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
+    from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend
+
+    actions = ({"action_id": 0, "action_kind": "buffer_insert"},)
+    request = SimpleNamespace(
+        actions=actions,
+        action_digest=_action_digest(actions),
+        commit_enabled=True,
+        is_noop=False,
+        committed_def_path="",
+        committed_verilog_path="",
+    )
+    placedb = SimpleNamespace(rawdb=SimpleNamespace(timing_enabled=True))
+    backend = ECCBufferMutationBackend(placedb, {"backend": "ecc"})
+    monkeypatch.setattr(
+        PlaceIOFunction,
+        "apply_buffer_actions",
+        staticmethod(
+            lambda _db, _actions, _digest: {
+                "status": "accepted",
+                "ok": False,
+                "action_count": 1,
+                "accepted_count": 1,
+                "rejected_count": 1,
+                "failed_count": 0,
+            }
+        ),
+    )
+    res = backend.commit_buffers(request)
+    assert res["status"] == "failed"
+    assert res["ok"] is False
+    assert res["refresh_required"] is False
+
+
+def test_buffer_legal_table_preserves_canonical_pin_pairs():
+    from dreamplace.ops.buffer_insertion.buffering_state_builder import _buffer_legal_table
+
+    library = {
+        0: {
+            "cell_id": 4,
+            "master_name": "BUFX8",
+            "legal_size_value": 8.0,
+            "buffer_main_type_index": 2,
+            "buffer_pin_pair": ("I", "Z"),
+        }
+    }
+    table = _buffer_legal_table(library, [0])
+    assert table["legal_buffer_pin_pairs"] == [("I", "Z")]
+
 
 def test_buffer_session_resize_only_does_not_report_inserted_buffers(monkeypatch):
     import dreamplace.ops.placeio_ecc.timing_carrier as timing_carrier

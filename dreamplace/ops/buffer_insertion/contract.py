@@ -373,6 +373,11 @@ class BufferFamilyContract:
                 "legal_size_values": (
                     legal_table.legal_size_values if legal_table is not None else []
                 ),
+                "legal_buffer_pin_pairs": (
+                    [list(pair) for pair in legal_table.legal_buffer_pin_pairs]
+                    if legal_table is not None and legal_table.legal_buffer_pin_pairs
+                    else []
+                ),
                 "unsupported_reasons": sorted(set(reason for reason in unsupported_reasons if reason)),
             }
         main_id = int(getattr(self.metadata, "buffer_main_type_index", -1))
@@ -416,6 +421,11 @@ class BufferFamilyContract:
             "legal_cell_ids": legal_cell_ids,
             "legal_master_names": legal_table.legal_master_names if legal_table is not None else [],
             "legal_size_values": legal_table.legal_size_values if legal_table is not None else [],
+            "legal_buffer_pin_pairs": (
+                [list(pair) for pair in legal_table.legal_buffer_pin_pairs]
+                if legal_table is not None and legal_table.legal_buffer_pin_pairs
+                else []
+            ),
             "buffer_main_type_indices": (
                 legal_table.legal_main_type_indices if legal_table is not None else []
             ),

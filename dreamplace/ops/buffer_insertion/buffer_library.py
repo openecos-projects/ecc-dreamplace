@@ -665,6 +665,7 @@ def build_buffer_library_from_metadata(metadata, contract_artifact):
     legal_cell_ids = [int(cell_id) for cell_id in contract_artifact.get("legal_cell_ids", [])]
     legal_master_names = [str(name) for name in contract_artifact.get("legal_master_names", [])]
     legal_size_values = [float(value) for value in contract_artifact.get("legal_size_values", [])]
+    legal_buffer_pin_pairs = list(contract_artifact.get("legal_buffer_pin_pairs", []) or [])
     legal_main_type_indices = [
         int(value)
         for value in contract_artifact.get("buffer_main_type_indices", [])
@@ -705,7 +706,7 @@ def build_buffer_library_from_metadata(metadata, contract_artifact):
             output_slew = 0.0
             transition_source = "missing_transition_lut"
         delay_source_counts[delay_source] = delay_source_counts.get(delay_source, 0) + 1
-        library[int(bsu)] = {
+        entry = {
             "cell_id": int(cell_id),
             "buffer_main_type_index": int(legal_main_type_indices[bsu]),
             "master_name": master_name,
@@ -717,6 +718,12 @@ def build_buffer_library_from_metadata(metadata, contract_artifact):
             "transition_source": transition_source,
             "source": "contract_metadata_proxy",
         }
+        if bsu < len(legal_buffer_pin_pairs) and len(legal_buffer_pin_pairs[bsu]) == 2:
+            entry["buffer_pin_pair"] = (
+                str(legal_buffer_pin_pairs[bsu][0]),
+                str(legal_buffer_pin_pairs[bsu][1]),
+            )
+        library[int(bsu)] = entry
 
     return library, {
         "artifact": "buffering_buffer_library_summary",

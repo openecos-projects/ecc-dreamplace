@@ -49,17 +49,20 @@ def attach_declared_buffer_pins(
 def normalize_buffer_commit_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize native buffer transaction counts into canonical *_action_count fields."""
     normalized = dict(summary or {})
-    if "action_count" in normalized and normalized["action_count"] is not None:
-        normalized["requested_action_count"] = int(normalized["action_count"])
-    elif "requested_action_count" in normalized and normalized["requested_action_count"] is not None:
+    if (
+        "requested_action_count" in normalized
+        and normalized["requested_action_count"] is not None
+    ):
         normalized["requested_action_count"] = int(normalized["requested_action_count"])
+    elif "action_count" in normalized and normalized["action_count"] is not None:
+        normalized["requested_action_count"] = int(normalized["action_count"])
     for kind in ("accepted", "rejected", "failed"):
         count_key = f"{kind}_count"
         action_key = f"{kind}_action_count"
-        if count_key in normalized and normalized[count_key] is not None:
-            normalized[action_key] = int(normalized[count_key])
-        elif action_key in normalized and normalized[action_key] is not None:
+        if action_key in normalized and normalized[action_key] is not None:
             normalized[action_key] = int(normalized[action_key])
+        elif count_key in normalized and normalized[count_key] is not None:
+            normalized[action_key] = int(normalized[count_key])
     return normalized
 
 
@@ -70,10 +73,12 @@ def is_complete_buffer_commit(summary: Mapping[str, Any]) -> bool:
         return False
     if summary.get("ok") is False:
         return False
-    accepted = int(summary.get("accepted_action_count", summary.get("accepted_count", 0)) or 0)
-    requested = int(
-        summary.get("requested_action_count", summary.get("action_count", accepted)) or 0
-    )
+    raw_requested = summary.get("requested_action_count", summary.get("action_count"))
+    raw_accepted = summary.get("accepted_action_count", summary.get("accepted_count"))
+    if raw_requested is None or raw_accepted is None:
+        return False
+    requested = int(raw_requested)
+    accepted = int(raw_accepted)
     rejected = int(summary.get("rejected_action_count", summary.get("rejected_count", 0)) or 0)
     failed = int(summary.get("failed_action_count", summary.get("failed_count", 0)) or 0)
     return requested > 0 and accepted == requested and rejected == 0 and failed == 0

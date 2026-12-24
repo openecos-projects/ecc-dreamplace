@@ -226,6 +226,15 @@ class ECCBufferMutationBackend:
                 self.placedb.rawdb
             )
             summary["backend_capabilities"] = dict(self.placedb.backend_caps)
+        elif str(summary.get("status") or "") in {"accepted", "ok"}:
+            summary.update(
+                {
+                    "status": "failed",
+                    "ok": False,
+                    "refresh_required": False,
+                    "reason": "incomplete_buffer_commit",
+                }
+            )
         return summary
 
     def refresh(self, *, refresh_mode, rebuild_mode):

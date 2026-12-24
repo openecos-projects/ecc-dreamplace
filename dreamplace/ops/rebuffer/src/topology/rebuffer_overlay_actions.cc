@@ -804,10 +804,21 @@ py::list finalizeOverlayActions(
   if (records.size() != actions.size()) throw py::value_error("commit ledger does not cover current native topology");
   const auto pins = carrierArray<std::string>(base, "pin_names");
   const auto nets = carrierArray<std::string>(base, "net_names");
+  std::set<int> seen_session_ids;
   py::list output;
   for (const auto& item : actions) {
     py::dict action = item.cast<py::dict>().attr("copy")().cast<py::dict>();
-    const auto& record = records.at(py::cast<int>(action["session_buffer_id"]));
+    const int session_id = py::cast<int>(action["session_buffer_id"]);
+    if (!seen_session_ids.insert(session_id).second) {
+      throw py::value_error("commit ledger contains duplicate session_buffer_id");
+    }
+    const auto& record = records.at(session_id);
+    if (action.contains("buffer_master_name") && !action["buffer_master_name"].is_none()) {
+      const std::string action_master = py::cast<std::string>(action["buffer_master_name"]);
+      if (!record.buffer->master_name.empty() && action_master != record.buffer->master_name) {
+        throw py::value_error("commit ledger buffer_master_name disagrees with native topology");
+      }
+    }
     const auto loads = terminalLoads(*record.state, record.buffer->output_node);
     physicalNames(action, pins, nets, *record.state, loads);
     action["segment_tree_depth"] = record.depth;

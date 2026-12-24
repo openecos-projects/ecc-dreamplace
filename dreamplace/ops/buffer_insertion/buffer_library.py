@@ -278,11 +278,24 @@ def _combine_lut_status(statuses):
 def _positive_input_cap(metadata, cell_id):
     pin_start = [int(value) for value in _as_list(getattr(metadata, "cell_id_2_libpin_id_start", []))]
     pin_caps = [float(value) for value in _as_list(getattr(metadata, "flat_lib_pin_cap", []))]
+    pin_names = [str(value) for value in _as_list(getattr(metadata, "flat_lib_pin_names", []))]
+    raw_buffer_pins = getattr(metadata, "buffer_master_pins", None)
+    buffer_pins = _as_list(raw_buffer_pins) if raw_buffer_pins is not None else []
     cell_id = int(cell_id)
     if cell_id < 0 or cell_id + 1 >= len(pin_start):
         raise ValueError(f"missing libpin range for cell_id={cell_id}")
     begin = int(pin_start[cell_id])
     end = int(pin_start[cell_id + 1])
+    if 0 <= cell_id < len(buffer_pins) and buffer_pins[cell_id] is not None and pin_names and end <= len(pin_names):
+        expected_input = str(buffer_pins[cell_id][0])
+        for idx in range(begin, min(end, len(pin_caps))):
+            if pin_names[idx] == expected_input:
+                cap = float(pin_caps[idx])
+                if cap > 0.0 and math.isfinite(cap):
+                    return cap
+                raise ValueError(
+                    f"non-positive input cap for canonical pin {expected_input!r} on cell_id={cell_id}"
+                )
     caps = [
         float(pin_caps[idx])
         for idx in range(begin, min(end, len(pin_caps)))

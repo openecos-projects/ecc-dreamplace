@@ -101,8 +101,13 @@ def build_commit_action_candidates(
     legal_cell_ids = [int(value) for value in legal_table.get("legal_cell_ids", [])]
     legal_master_names = [str(value) for value in legal_table.get("legal_master_names", [])]
     legal_size_values = [float(value) for value in legal_table.get("legal_size_values", [])]
+    legal_buffer_pin_pairs = list(legal_table.get("legal_buffer_pin_pairs", []) or [])
     if not legal_cell_ids or len(legal_cell_ids) != len(legal_master_names):
         raise ValueError("legal cell ids and master names are required")
+    if legal_buffer_pin_pairs and len(legal_buffer_pin_pairs) != len(legal_master_names):
+        raise ValueError("legal_buffer_pin_pairs must align with legal_master_names")
+
+    from .buffer_action import attach_declared_buffer_pins, parse_declared_buffer_pins
 
     actions = []
     for entry in virtual_state.entries.values():
@@ -112,6 +117,23 @@ def build_commit_action_candidates(
         buffer_master_id = _require_index(legal_cell_ids, bsu, "legal_cell_ids")
         buffer_master_name = _require_index(legal_master_names, bsu, "legal_master_names")
         legal_size_value = _require_index(legal_size_values, bsu, "legal_size_values")
+        drive_type_master_name = entry.get("drive_type_master_name")
+        if drive_type_master_name is not None and str(drive_type_master_name) not in ("", buffer_master_name):
+            raise ValueError(
+                f"drive_type_master_name {drive_type_master_name!r} disagrees with "
+                f"legal buffer_master_name {buffer_master_name!r}"
+            )
+        declared_pins = parse_declared_buffer_pins(entry)
+        table_pins = (
+            (str(legal_buffer_pin_pairs[bsu][0]), str(legal_buffer_pin_pairs[bsu][1]))
+            if legal_buffer_pin_pairs
+            else None
+        )
+        if declared_pins is not None and table_pins is not None and declared_pins != table_pins:
+            raise ValueError(
+                f"declared buffer pins {declared_pins!r} disagree with legal table pins {table_pins!r}"
+            )
+        effective_pins = declared_pins if declared_pins is not None else table_pins
         x_dbu = float(entry.get("x_dbu", entry.get("candidate_location_x", 0.0)))
         y_dbu = float(entry.get("y_dbu", entry.get("candidate_location_y", 0.0)))
         candidate_id = int(entry["candidate_id"])
@@ -468,7 +490,7 @@ def build_commit_action_candidates(
         ):
             if action.get(optional_key) is None:
                 action.pop(optional_key, None)
-        _copy_optional_provenance(action, entry)
+        attach_declared_buffer_pins(action, effective_pins)
         _copy_optional_provenance(action, entry)
         if entry.get("debug_reason"):
             action["debug_reason"] = str(entry.get("debug_reason"))

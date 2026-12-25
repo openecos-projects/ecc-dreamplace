@@ -361,7 +361,7 @@ def test_diff_opt_direct_b1_commits_to_ecc_carrier_rebuilds_for_next_sz_and_aggr
             "metadata": {"state_kind": "candidate"},
             "buffer_legal_table": {
                 "legal_cell_ids": [0, 1, 0, 1],
-                "legal_master_names": ["BUF1", "BUF2", "BUF1", "BUF2"],
+                "legal_master_names": list(table.master_names),
                 "legal_size_values": [1.0, 2.0, 1.0, 2.0],
                 "buffer_main_type_indices": [0, 0, 0, 0],
             },

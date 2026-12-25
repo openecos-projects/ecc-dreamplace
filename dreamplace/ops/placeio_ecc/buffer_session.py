@@ -146,7 +146,7 @@ class PlaceIOBufferSession:
                 "commit removals, refresh, then start a new session"
             )
         base_removals = list(self.overlay.base_removals)
-        actions = base_removals if base_removals else self.overlay.commit_actions()
+        actions = self.overlay.commit_actions()
         digest = action_digest(actions)
         if not actions:
             self.state = "committed"
@@ -182,30 +182,52 @@ class PlaceIOBufferSession:
                     "sizing": sizing_summary,
                 }
         if buffer_actions:
-            summary = dict(
+            from dreamplace.ops.physical_action.buffer_action import (
+                commit_count,
+                finalize_buffer_commit_summary,
+            )
+
+            summary, complete = finalize_buffer_commit_summary(
                 PlaceIOFunction.apply_buffer_actions(
                     self.raw_db,
                     buffer_actions,
                     action_digest(buffer_actions) if resize_actions else digest,
                 )
-                or {}
+                or {},
+                expected_count=len(buffer_actions),
             )
-            status = str(summary.get("status") or "")
-            accepted = int(summary.get("accepted_count", 0) or 0) + len(resize_actions)
-            if status not in {"accepted", "ok"} or accepted != len(actions):
+            buffer_accepted = commit_count(
+                summary, "accepted_action_count", "accepted_count", default=0
+            )
+            if not complete or buffer_accepted is None:
                 self.state = "commit_failed"
+                native_db_mutated = (
+                    bool(resize_actions)
+                    or (buffer_accepted is not None and buffer_accepted > 0)
+                    or bool(summary.get("native_db_mutated"))
+                    or bool(summary.get("topology_mutated"))
+                )
                 summary.update(
                     {
-                        "status": status or "rejected",
+                        "status": "rejected" if summary.get("status") == "rejected" else "failed",
+                        "ok": False,
                         "action_digest": digest,
-                        "native_db_mutated": accepted > 0,
+                        "native_db_mutated": native_db_mutated,
+                        "refresh_required": False,
+                        "requires_refresh": False,
                     }
                 )
                 return summary
+            accepted = buffer_accepted + len(resize_actions)
         else:
             summary = {
                 "status": "accepted",
+                "ok": True,
                 "accepted_count": len(resize_actions),
+                "requested_action_count": len(resize_actions),
+                "accepted_action_count": len(resize_actions),
+                "rejected_action_count": 0,
+                "failed_action_count": 0,
             }
             accepted = len(resize_actions)
 
@@ -224,13 +246,21 @@ class PlaceIOBufferSession:
             self._commit_summary = summary
             return dict(summary)
         self.base_pydb = new_pydb
+        inserted_count = (
+            0
+            if base_removals
+            else sum(1 for action in buffer_actions if action.get("action_kind") == "buffer_insert")
+        )
         summary.update(
             {
                 "status": "committed",
                 "action_digest": digest,
+                "requested_action_count": len(actions),
                 "accepted_count": accepted,
+                "accepted_action_count": accepted,
                 "removed_count": len(base_removals),
-                "inserted_count": 0 if base_removals else accepted,
+                "inserted_count": inserted_count,
+                "resized_count": len(resize_actions),
                 "refresh_generation": int(getattr(self.raw_db, "refresh_generation", 0) or 0),
                 "refresh": dict(refresh_summary or {}),
                 "pydb_replaced": self.raw_db.pydb is new_pydb,

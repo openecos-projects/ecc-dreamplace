@@ -1,8 +1,12 @@
+import math
+
 import torch
 
 from dreamplace.ops.buffer_insertion.buffer_library import (
+    _UNRESOLVED,
     _axis_bracket_with_status,
     _finite_numeric_list,
+    resolve_buffer_libpin_indices,
 )
 
 from .schema import BufferDeviceLut
@@ -18,7 +22,14 @@ def _as_list(value):
     return list(value)
 
 
-def _positive_input_cap(metadata, cell_id, timing_sense=None):
+def _positive_input_cap(
+    metadata,
+    cell_id,
+    timing_sense=None,
+    *,
+    pin_pair=None,
+    pin_indices=_UNRESOLVED,
+):
     pin_start = [int(value) for value in _as_list(getattr(metadata, "cell_id_2_libpin_id_start", []))]
     field = {"rise": "flat_lib_pin_rcap", "fall": "flat_lib_pin_fcap"}.get(
         timing_sense, "flat_lib_pin_cap"
@@ -28,17 +39,30 @@ def _positive_input_cap(metadata, cell_id, timing_sense=None):
     if cap_values is None:
         cap_values = getattr(metadata, "flat_lib_pin_cap", [])
     pin_caps = [float(value) for value in _as_list(cap_values)]
-    if int(cell_id) < 0 or int(cell_id) + 1 >= len(pin_start):
-        raise ValueError(f"missing libpin range for cell_id={int(cell_id)}")
-    begin = int(pin_start[int(cell_id)])
-    end = int(pin_start[int(cell_id) + 1])
+    cell_id = int(cell_id)
+    if cell_id < 0 or cell_id + 1 >= len(pin_start):
+        raise ValueError(f"missing libpin range for cell_id={cell_id}")
+    begin = int(pin_start[cell_id])
+    end = int(pin_start[cell_id + 1])
+    if pin_indices is _UNRESOLVED:
+        pin_indices = resolve_buffer_libpin_indices(metadata, cell_id, pin_pair=pin_pair)
+    if pin_indices is not None:
+        in_idx = int(pin_indices[0])
+        if in_idx < 0 or in_idx >= len(pin_caps):
+            raise ValueError(
+                f"canonical input pin index {in_idx} outside {field} for cell_id={cell_id}"
+            )
+        cap = float(pin_caps[in_idx])
+        if cap > 0.0 and math.isfinite(cap):
+            return cap
+        raise ValueError(f"non-positive input cap for canonical input pin on cell_id={cell_id}")
     caps = [
         float(pin_caps[index])
         for index in range(begin, min(end, len(pin_caps)))
-        if float(pin_caps[index]) > 0.0
+        if float(pin_caps[index]) > 0.0 and math.isfinite(float(pin_caps[index]))
     ]
     if not caps:
-        raise ValueError(f"missing positive input cap for cell_id={int(cell_id)}")
+        raise ValueError(f"missing positive input cap for cell_id={cell_id}")
     return min(caps)
 
 
@@ -49,23 +73,31 @@ def _arc_ids_for_cell(metadata, cell_id):
     return list(range(int(arc_start[int(cell_id)]), int(arc_start[int(cell_id) + 1])))
 
 
-def _output_limit(metadata, cell_id, field):
+def _output_limit(metadata, cell_id, field, *, pin_pair=None, pin_indices=_UNRESOLVED):
     limits = _as_list(getattr(metadata, field, []))
-    starts = _as_list(metadata.cell_id_2_libpin_id_start)
     if not limits:
         return None
-    caps = _as_list(metadata.flat_lib_pin_cap)
-    # The buffer contract contains one input with positive capacitance and one
-    # zero-cap output. Raw native arc endpoints are names, not libpin offsets.
-    output_pins = [index for index in range(int(starts[cell_id]), int(starts[cell_id + 1]))
-                   if float(caps[index]) == 0.0]
-    if len(output_pins) != 1:
-        raise ValueError(f"buffer cell {cell_id} must have one zero-cap output pin")
-    pin_id = output_pins[0]
-    if pin_id >= len(limits):
+    cell_id = int(cell_id)
+    if pin_indices is _UNRESOLVED:
+        pin_indices = resolve_buffer_libpin_indices(metadata, cell_id, pin_pair=pin_pair)
+    if pin_indices is not None:
+        pin_id = int(pin_indices[1])
+    else:
+        starts = _as_list(metadata.cell_id_2_libpin_id_start)
+        caps = _as_list(metadata.flat_lib_pin_cap)
+        # Legacy fallback when canonical pin metadata is unavailable.
+        output_pins = [
+            index
+            for index in range(int(starts[cell_id]), int(starts[cell_id + 1]))
+            if float(caps[index]) == 0.0
+        ]
+        if len(output_pins) != 1:
+            raise ValueError(f"buffer cell {cell_id} must have one zero-cap output pin")
+        pin_id = output_pins[0]
+    if pin_id < 0 or pin_id >= len(limits):
         raise ValueError(f"buffer output limit outside Liberty pin domain: {cell_id}")
     value = float(limits[pin_id])
-    return value if value > 0.0 and torch.isfinite(torch.tensor(value)) else None
+    return value if value > 0.0 and math.isfinite(value) else None
 
 
 def _arc_lut(lut_tables, prefix, table_kind, arc_id):
@@ -202,6 +234,9 @@ def build_buffer_device_lut_from_metadata(
     legal_cell_ids = [int(value) for value in contract_artifact.get("legal_cell_ids", [])]
     if not legal_cell_ids:
         raise ValueError("buffer legal cell table is empty")
+    legal_buffer_pin_pairs = list(contract_artifact.get("legal_buffer_pin_pairs", []) or [])
+    if legal_buffer_pin_pairs and len(legal_buffer_pin_pairs) != len(legal_cell_ids):
+        raise ValueError("buffer pin pair table does not match legal cell table")
     if _lut_tables is None:
         # Materialize each Liberty array once for this build and its phase views.
         # Cell sizing changes the instance map, not these library tables.
@@ -221,11 +256,19 @@ def build_buffer_device_lut_from_metadata(
     cap_limits = []
     slew_axes = []
     cap_axes = []
-    for cell_id in legal_cell_ids:
-        input_caps.append(_positive_input_cap(metadata, cell_id, timing_sense))
+    for bsu, cell_id in enumerate(legal_cell_ids):
+        pin_pair = legal_buffer_pin_pairs[bsu] if legal_buffer_pin_pairs else None
+        pin_indices = resolve_buffer_libpin_indices(metadata, cell_id, pin_pair=pin_pair)
+        input_caps.append(
+            _positive_input_cap(metadata, cell_id, timing_sense, pin_indices=pin_indices)
+        )
         arc_luts_by_size.append(_cell_arc_luts(metadata, cell_id, _lut_tables))
-        slew_limits.append(_output_limit(metadata, cell_id, "flat_lib_pin_slew_limit"))
-        cap_limits.append(_output_limit(metadata, cell_id, "flat_lib_pin_cap_limit"))
+        slew_limits.append(
+            _output_limit(metadata, cell_id, "flat_lib_pin_slew_limit", pin_indices=pin_indices)
+        )
+        cap_limits.append(
+            _output_limit(metadata, cell_id, "flat_lib_pin_cap_limit", pin_indices=pin_indices)
+        )
         delay_slew_axis, delay_cap_axis, delay_lut = _cell_average_lut(
             metadata,
             cell_id,

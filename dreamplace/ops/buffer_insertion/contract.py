@@ -78,6 +78,7 @@ class BufferFamilyLegalTable:
     legal_master_names: list
     legal_size_values: list
     legal_main_type_indices: list = field(default_factory=list)
+    legal_buffer_pin_pairs: list = field(default_factory=list)
 
     @classmethod
     def from_metadata(cls, metadata, main_id, preferred_master_name=""):
@@ -111,10 +112,19 @@ class BufferFamilyLegalTable:
         rows = family_table[key]
         cell_ids = [int(cell_id) for cell_id in rows["cell_ids"]]
         names = _as_list(getattr(metadata, "flat_libcell_names", []))
+        raw_pin_pairs = getattr(metadata, "buffer_master_pins", None)
+        pin_pairs_list = _as_list(raw_pin_pairs) if raw_pin_pairs is not None else []
         legal_names = [
             str(names[cell_id]) if 0 <= cell_id < len(names) else ""
             for cell_id in cell_ids
         ]
+        legal_pin_pairs = []
+        if pin_pairs_list:
+            for cell_id, master_name in zip(cell_ids, legal_names):
+                pair = pin_pairs_list[cell_id] if 0 <= cell_id < len(pin_pairs_list) else None
+                if pair is None or len(pair) != 2:
+                    return None, [f"{master_name or cell_id}:not_qualified_buffer"]
+                legal_pin_pairs.append((str(pair[0]), str(pair[1])))
         sizes = [float(size) for size in rows["sizes"]]
         return cls(
             main_id=int(main_id),
@@ -123,6 +133,7 @@ class BufferFamilyLegalTable:
             legal_master_names=legal_names,
             legal_size_values=sizes,
             legal_main_type_indices=[int(main_id)] * len(cell_ids),
+            legal_buffer_pin_pairs=legal_pin_pairs,
         ), []
 
 
@@ -173,11 +184,15 @@ class BufferFamilyContract:
         """
         names = _as_list(getattr(self.metadata, "flat_libcell_names", []))
         rows = _as_rows(getattr(self.metadata, "flat_libcell_info", []))
+        raw_pin_pairs = getattr(self.metadata, "buffer_master_pins", None)
+        pin_pairs_list = _as_list(raw_pin_pairs) if raw_pin_pairs is not None else []
+        has_native_pin_eligibility = raw_pin_pairs is not None and len(pin_pairs_list) == len(names)
+        raw_candidate_main_ids = getattr(
+            self.metadata, "buffer_main_type_candidate_indices", None
+        )
+        has_candidate_main_ids = raw_candidate_main_ids is not None
         candidate_main_ids = {
-            int(value)
-            for value in _as_list(
-                getattr(self.metadata, "buffer_main_type_candidate_indices", [])
-            )
+            int(value) for value in _as_list(raw_candidate_main_ids)
         }
         by_name = {
             str(name): (cell_id, rows[cell_id])
@@ -188,6 +203,7 @@ class BufferFamilyContract:
         master_names = []
         size_values = []
         main_ids = []
+        pin_pairs = []
         missing = []
         for master_name in typed_masters:
             match = by_name.get(master_name)
@@ -199,7 +215,13 @@ class BufferFamilyContract:
                 missing.append(master_name + ":missing_cell_info")
                 continue
             main_id = int(round(float(row[1])))
-            if candidate_main_ids and main_id not in candidate_main_ids:
+            if has_native_pin_eligibility:
+                pair = pin_pairs_list[cell_id]
+                if pair is None or len(pair) != 2:
+                    missing.append(master_name + ":not_qualified_buffer")
+                    continue
+                pin_pairs.append((str(pair[0]), str(pair[1])))
+            elif has_candidate_main_ids and main_id not in candidate_main_ids:
                 missing.append(master_name + ":not_buffer_family")
                 continue
             cell_ids.append(int(cell_id))
@@ -217,6 +239,7 @@ class BufferFamilyContract:
             legal_master_names=master_names,
             legal_size_values=size_values,
             legal_main_type_indices=main_ids,
+            legal_buffer_pin_pairs=pin_pairs,
         ), []
 
     def _basic_reasons(self, legal_table):
@@ -254,19 +277,33 @@ class BufferFamilyContract:
 
         cell_pin_start = [int(value) for value in _as_list(getattr(self.metadata, "cell_id_2_libpin_id_start", []))]
         pin_caps = [float(value) for value in _as_list(getattr(self.metadata, "flat_lib_pin_cap", []))]
+        lib_pin_names = [str(value) for value in _as_list(getattr(self.metadata, "flat_lib_pin_names", []))]
+        legal_pin_pairs = list(getattr(legal_table, "legal_buffer_pin_pairs", []) or [])
         input_offsets = []
-        for cell_id in legal_table.legal_cell_ids:
+        for idx, cell_id in enumerate(legal_table.legal_cell_ids):
             if cell_id + 1 >= len(cell_pin_start):
                 reasons.append("missing_libpin_offsets")
                 continue
             begin = cell_pin_start[cell_id]
             end = cell_pin_start[cell_id + 1]
             caps = pin_caps[begin:end]
-            positive_offsets = [offset for offset, cap in enumerate(caps) if cap > 0.0]
-            if not positive_offsets:
-                reasons.append("missing_input_cap")
+            resolved_offset = None
+            if idx < len(legal_pin_pairs) and lib_pin_names and end <= len(lib_pin_names):
+                expected_input = legal_pin_pairs[idx][0]
+                for offset, pin_name in enumerate(lib_pin_names[begin:end]):
+                    if pin_name == expected_input:
+                        resolved_offset = offset
+                        break
+                if resolved_offset is None or resolved_offset >= len(caps) or caps[resolved_offset] <= 0.0:
+                    reasons.append("missing_input_cap")
+                else:
+                    input_offsets.append(resolved_offset)
             else:
-                input_offsets.append(positive_offsets[0])
+                positive_offsets = [offset for offset, cap in enumerate(caps) if cap > 0.0]
+                if not positive_offsets:
+                    reasons.append("missing_input_cap")
+                else:
+                    input_offsets.append(positive_offsets[0])
         if input_offsets and len(set(input_offsets)) > 1:
             reasons.append("unstable_input_pin_offset")
 
@@ -336,6 +373,11 @@ class BufferFamilyContract:
                 "legal_size_values": (
                     legal_table.legal_size_values if legal_table is not None else []
                 ),
+                "legal_buffer_pin_pairs": (
+                    [list(pair) for pair in legal_table.legal_buffer_pin_pairs]
+                    if legal_table is not None and legal_table.legal_buffer_pin_pairs
+                    else []
+                ),
                 "unsupported_reasons": sorted(set(reason for reason in unsupported_reasons if reason)),
             }
         main_id = int(getattr(self.metadata, "buffer_main_type_index", -1))
@@ -379,6 +421,11 @@ class BufferFamilyContract:
             "legal_cell_ids": legal_cell_ids,
             "legal_master_names": legal_table.legal_master_names if legal_table is not None else [],
             "legal_size_values": legal_table.legal_size_values if legal_table is not None else [],
+            "legal_buffer_pin_pairs": (
+                [list(pair) for pair in legal_table.legal_buffer_pin_pairs]
+                if legal_table is not None and legal_table.legal_buffer_pin_pairs
+                else []
+            ),
             "buffer_main_type_indices": (
                 legal_table.legal_main_type_indices if legal_table is not None else []
             ),

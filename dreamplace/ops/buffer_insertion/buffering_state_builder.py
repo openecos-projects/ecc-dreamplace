@@ -903,7 +903,7 @@ def _downstream_sink_pin_ids(context, candidate):
 
 
 def _buffer_legal_table(buffer_library, legal_bsu):
-    return {
+    table = {
         "legal_cell_ids": [
             int(buffer_library[int(bsu)].get("cell_id", int(bsu)))
             for bsu in legal_bsu
@@ -926,6 +926,12 @@ def _buffer_legal_table(buffer_library, legal_bsu):
             for bsu in legal_bsu
         ],
     }
+    pin_pairs = [buffer_library[int(bsu)].get("buffer_pin_pair") for bsu in legal_bsu]
+    if pin_pairs and all(pair is not None and len(pair) == 2 for pair in pin_pairs):
+        table["legal_buffer_pin_pairs"] = [
+            (str(pair[0]), str(pair[1])) for pair in pin_pairs
+        ]
+    return table
 
 
 def _contextual_candidate(

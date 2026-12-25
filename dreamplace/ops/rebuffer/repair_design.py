@@ -79,21 +79,34 @@ def _parse_max_wire_length_config(merged_config, raw_config):
 
 
 def map_buffer_actions(result, pydb):
+    from dreamplace.ops.physical_action.buffer_action import attach_declared_buffer_pins
+
     net_names = [str(name) for name in pydb.net_names]
     pin_names = [str(name).replace(":", "/") for name in pydb.pin_names]
     cell_names = [str(name) for name in pydb.flat_libcell_names]
     node_names = [str(name) for name in pydb.node_names]
+    raw_buffer_pins = getattr(pydb, "buffer_master_pins", None)
+    buffer_pins = list(raw_buffer_pins) if raw_buffer_pins is not None else []
 
     actions = []
     for order, action in enumerate(result.get("actions", ())):
         mapped = dict(action)
+        cell_index = int(action["buffer_cell_index"])
+        master_name = cell_names[cell_index]
         mapped["action_kind"] = "buffer_insert"
         mapped["net_name"] = net_names[int(action["net_id"])]
         mapped["driver_pin_name"] = pin_names[int(action["driver_pin"])]
         mapped["downstream_pin_names"] = [
             pin_names[int(pin)] for pin in action["downstream_pins"]
         ]
-        mapped["buffer_master_name"] = cell_names[int(action["buffer_cell_index"])]
+        mapped["buffer_master_name"] = master_name
+        if buffer_pins:
+            pair = buffer_pins[cell_index] if 0 <= cell_index < len(buffer_pins) else None
+            if pair is None:
+                raise ValueError(
+                    f"repair_design selected non-buffer master {master_name!r} (cell_index={cell_index})"
+                )
+            attach_declared_buffer_pins(mapped, pair)
         mapped["candidate_location_x_dbu"] = int(action["x_dbu"])
         mapped["candidate_location_y_dbu"] = int(action["y_dbu"])
         mapped["commit_order"] = order

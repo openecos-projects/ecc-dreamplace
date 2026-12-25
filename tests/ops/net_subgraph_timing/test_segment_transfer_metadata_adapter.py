@@ -208,6 +208,79 @@ class SegmentTransferMetadataAdapterTest(unittest.TestCase):
             torch.tensor(expected_delay, dtype=torch.float64),
         )
 
+    def test_positive_output_cap_uses_canonical_pins_for_caps_and_output_limits(self):
+        metadata = SimpleNamespace(
+            cell_id_2_libpin_id_start=[0, 2],
+            flat_lib_pin_names=["Z", "I"],
+            flat_lib_pin_cap=[0.001, 0.025],
+            flat_lib_pin_rcap=[0.002, 0.030],
+            flat_lib_pin_fcap=[0.001, 0.020],
+            flat_lib_pin_slew_limit=[5.0, 0.0],
+            flat_lib_pin_cap_limit=[0.8, 0.0],
+            buffer_master_pins=[("I", "Z")],
+            cell_id_2_arc_id_start=[0, 1],
+            f_delay_flat_luts_values=[[1.0, 3.0, 5.0, 7.0]],
+            f_delay_flat_luts_trans_table=[[0.0, 10.0]],
+            f_delay_flat_luts_cap_table=[[0.0, 20.0]],
+            f_delay_flat_luts_dim=[[2, 2]],
+            r_delay_flat_luts_values=[[2.0, 4.0, 6.0, 8.0]],
+            r_delay_flat_luts_trans_table=[[0.0, 10.0]],
+            r_delay_flat_luts_cap_table=[[0.0, 20.0]],
+            r_delay_flat_luts_dim=[[2, 2]],
+            f_trans_flat_luts_values=[[0.1, 0.3, 0.5, 0.7]],
+            f_trans_flat_luts_trans_table=[[0.0, 10.0]],
+            f_trans_flat_luts_cap_table=[[0.0, 20.0]],
+            f_trans_flat_luts_dim=[[2, 2]],
+            r_trans_flat_luts_values=[[0.2, 0.4, 0.6, 0.8]],
+            r_trans_flat_luts_trans_table=[[0.0, 10.0]],
+            r_trans_flat_luts_cap_table=[[0.0, 20.0]],
+            r_trans_flat_luts_dim=[[2, 2]],
+        )
+        contract = {
+            "status": "ok",
+            "legal_cell_ids": [0],
+            "legal_master_names": ["BUF_X1"],
+            "legal_size_values": [1.0],
+            "legal_buffer_pin_pairs": [("I", "Z")],
+        }
+        device = build_buffer_device_lut_from_metadata(metadata, contract)
+        torch.testing.assert_close(
+            device.input_cap_by_size, torch.tensor([0.025], dtype=torch.float64)
+        )
+        torch.testing.assert_close(
+            device.phase_luts["rise"].input_cap_by_size,
+            torch.tensor([0.030], dtype=torch.float64),
+        )
+        torch.testing.assert_close(
+            device.phase_luts["fall"].input_cap_by_size,
+            torch.tensor([0.020], dtype=torch.float64),
+        )
+        torch.testing.assert_close(
+            device.output_slew_limit_by_size, torch.tensor([5.0], dtype=torch.float64)
+        )
+        torch.testing.assert_close(
+            device.output_cap_limit_by_size, torch.tensor([0.8], dtype=torch.float64)
+        )
+
+        # Artifact-only canonical pairs (without metadata.buffer_master_pins) also resolve.
+        artifact_only_meta = SimpleNamespace(**vars(metadata))
+        delattr(artifact_only_meta, "buffer_master_pins")
+        device_from_contract = build_buffer_device_lut_from_metadata(
+            artifact_only_meta, contract
+        )
+        torch.testing.assert_close(
+            device_from_contract.input_cap_by_size,
+            torch.tensor([0.025], dtype=torch.float64),
+        )
+        torch.testing.assert_close(
+            device_from_contract.output_slew_limit_by_size,
+            torch.tensor([5.0], dtype=torch.float64),
+        )
+        torch.testing.assert_close(
+            device_from_contract.output_cap_limit_by_size,
+            torch.tensor([0.8], dtype=torch.float64),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

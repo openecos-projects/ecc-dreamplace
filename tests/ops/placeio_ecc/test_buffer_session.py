@@ -396,6 +396,7 @@ def test_commit_uses_one_batch_and_one_refresh(monkeypatch):
         commit_calls.append((list(actions), digest))
         return {
             "status": "accepted",
+            "action_count": len(actions),
             "accepted_count": len(actions),
             "rejected_count": 0,
             "failed_count": 0,
@@ -480,6 +481,7 @@ def test_remove_session_buffer_before_commit(monkeypatch):
         commit_calls.append((list(actions), digest))
         return {
             "status": "accepted",
+            "action_count": len(actions),
             "accepted_count": len(actions),
             "rejected_count": 0,
             "failed_count": 0,
@@ -526,6 +528,7 @@ def test_remove_base_buffers_commits_native_removal_batch(monkeypatch):
         commit_calls.append((list(actions), digest))
         return {
             "status": "accepted",
+            "action_count": len(actions),
             "accepted_count": len(actions),
             "removed_count": len(actions),
             "rejected_count": 0,
@@ -584,7 +587,7 @@ def test_refresh_failure_does_not_repeat_the_completed_native_commit(monkeypatch
 
     def apply(raw, actions, digest):
         calls.append(list(actions))
-        return {"status": "accepted", "accepted_count": len(actions)}
+        return {"status": "accepted", "action_count": len(actions), "accepted_count": len(actions)}
 
     def failed_refresh(raw):
         raise ValueError("unmapped timing identity")
@@ -606,3 +609,79 @@ def test_refresh_failure_does_not_repeat_the_completed_native_commit(monkeypatch
     assert second["status"] == "already_committed"
     assert second["commit_summary"] == first
     assert len(calls) == 1
+
+
+def test_commit_accepts_canonical_only_complete_response_and_refreshes_once(monkeypatch):
+    raw_db = _raw_db()
+    new_pydb = FakePydb()
+    refresh_calls = []
+
+    def fake_apply(_raw_db, actions, _digest):
+        return {
+            "status": "accepted",
+            "ok": True,
+            "requested_action_count": len(actions),
+            "accepted_action_count": len(actions),
+            "rejected_action_count": 0,
+            "failed_action_count": 0,
+        }
+
+    def fake_refresh(_raw_db):
+        refresh_calls.append(True)
+        _raw_db.pydb = new_pydb
+        _raw_db.refresh_generation += 1
+        return new_pydb, {"status": "ok", "generation": 1}
+
+    monkeypatch.setattr(PlaceIOFunction, "apply_buffer_actions", staticmethod(fake_apply))
+    monkeypatch.setattr(
+        "dreamplace.ops.placeio_ecc.timing_carrier.refresh_python_timing_carrier", fake_refresh
+    )
+
+    session = PlaceIOBufferSession(raw_db)
+    session.begin()
+    session.apply([_action("net0", 100, 200), _action("net1", 300, 400)])
+    committed = session.commit()
+
+    assert committed["status"] == "committed"
+    assert committed["accepted_action_count"] == 2
+    assert committed["accepted_count"] == 2
+    assert refresh_calls == [True]
+
+
+def test_commit_fails_and_skips_refresh_on_incomplete_accepted_response(monkeypatch):
+    raw_db = _raw_db()
+    base = raw_db.pydb
+    refresh_calls = []
+
+    monkeypatch.setattr(
+        PlaceIOFunction,
+        "apply_buffer_actions",
+        staticmethod(
+            lambda _raw_db, actions, _digest: {
+                "status": "accepted",
+                "ok": True,
+                "requested_action_count": len(actions),
+                "accepted_action_count": 1,
+                "rejected_action_count": 1,
+                "failed_action_count": 0,
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        "dreamplace.ops.placeio_ecc.timing_carrier.refresh_python_timing_carrier",
+        staticmethod(lambda _raw_db: refresh_calls.append(True)),
+    )
+
+    session = PlaceIOBufferSession(raw_db)
+    session.begin()
+    session.apply([_action("net0", 100, 200), _action("net1", 300, 400)])
+    failed = session.commit()
+
+    assert session.state == "commit_failed"
+    assert failed["status"] == "failed"
+    assert failed["ok"] is False
+    assert failed["native_db_mutated"] is True
+    assert failed["refresh_required"] is False
+    assert failed["requires_refresh"] is False
+    assert refresh_calls == []
+    assert raw_db.pydb is base

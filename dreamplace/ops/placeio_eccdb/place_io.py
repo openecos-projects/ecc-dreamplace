@@ -109,7 +109,7 @@ class _ZippedRows:
         return self._length
 
     def __iter__(self):
-        return zip(*self._columns)
+        return zip(*self._columns, strict=False)
 
     def _slice_columns(self, index):
         for column in self._columns:
@@ -130,12 +130,12 @@ class _ColumnDictRows(_ZippedRows):
         self._keys = tuple(columns)
 
     def __iter__(self):
-        return (dict(zip(self._keys, values)) for values in super().__iter__())
+        return (dict(zip(self._keys, values, strict=False)) for values in super().__iter__())
 
     def __getitem__(self, index):
         if isinstance(index, slice):
-            return _ColumnDictRows(dict(zip(self._keys, self._slice_columns(index))))
-        return dict(zip(self._keys, super().__getitem__(index)))
+            return _ColumnDictRows(dict(zip(self._keys, self._slice_columns(index), strict=False)))
+        return dict(zip(self._keys, super().__getitem__(index), strict=False))
 
 
 class TopologyRows:
@@ -144,7 +144,7 @@ class TopologyRows:
     @staticmethod
     def _csr_rows(values, starts):
         rows = np.empty(max(0, len(starts) - 1), dtype=object)
-        for i, (begin, end) in enumerate(zip(starts, starts[1:])):
+        for i, (begin, end) in enumerate(zip(starts, starts[1:], strict=False)):
             rows[i] = values[begin:end]
         return rows
 
@@ -326,7 +326,12 @@ class ColumnarPlaceTable(TopologyRows):
             return self._native_write_error(revision_before, len(nodes), error)
         if accepted > 0:
             self.backend._timing_carrier_dirty = True
-        return {"ok": True, "accepted_count": accepted, "rejected_count": 0, "requires_refresh": bool(accepted)}
+        return {
+            "ok": True,
+            "accepted_count": accepted,
+            "rejected_count": 0,
+            "requires_refresh": bool(accepted),
+        }
 
     def apply_buffer_actions(self, actions, action_digest):
         from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
@@ -367,16 +372,18 @@ class ColumnarPlaceTable(TopologyRows):
             "failed_count": 0,
             "topology_mutated": mutated,
             "requires_refresh": mutated,
-            "removed_buffer_instance_names": instance_names,
+            "removed_buffer_instance_names": instance_names if removed > 0 else [],
             "committed_buffer_instance_names": [],
         }
-        if not native:
+        if not (native and accepted):
             return summary
         return {
             **summary,
             "committed_buffer_instance_names": [row["instance_name"] for row in native],
             "committed_downstream_net_names": [row["net_name"] for row in native],
-            "moved_load_pin_names": list(dict.fromkeys(pin for row in native for pin in row["sink_pins"])),
+            "moved_load_pin_names": list(
+                dict.fromkeys(pin for row in native for pin in row["sink_pins"])
+            ),
         }
 
 
@@ -686,7 +693,8 @@ class EccdbPlaceIOBackend:
                 "action_id": str(index), "parent_action_id": parent,
                 "source_net": net, "instance_name": name, "net_name": downstream, "master": master,
                 "input_pin": input_pin, "output_pin": output_pin, "sink_pins": sink_pins,
-                "x": round(action["candidate_location_x_dbu"]), "y": round(action["candidate_location_y_dbu"]),
+                "x": round(action["candidate_location_x_dbu"]),
+                "y": round(action["candidate_location_y_dbu"]),
             })
         return rows
 

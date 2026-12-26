@@ -4,7 +4,13 @@ C++ owns grouping, acceptance, rollback and retry decisions. Python supplies
 only the existing placeio_ecc database and TimingPropagation boundaries.
 """
 
-from .buffer_session import action_digest
+from .buffer_session import (
+    _buffer_write_complete,
+    _sizing_write_complete,
+    _write_failure,
+    _write_mutated,
+    action_digest,
+)
 from .repair_profile import measure_phase
 from .timing_carrier import refresh_python_timing_carrier, require_carrier_schema
 
@@ -46,9 +52,28 @@ def commit_buffer_actions_verified(
     from ..rebuffer import rebuffer_cpp
     from .place_io import PlaceIOFunction
 
-    def apply_buffers(items):
+    def apply_buffers(items, *, prior_resizes=()):
         with measure_phase(profile, "native_buffer_commit_ms"):
-            return dict(PlaceIOFunction.apply_buffer_actions(raw_db, items, action_digest(items)))
+            summary = dict(
+                PlaceIOFunction.apply_buffer_actions(raw_db, items, action_digest(items))
+            )
+        removing = bool(items and items[0].get("action_kind") == "buffer_remove")
+        if _buffer_write_complete(summary, len(items), removing=removing):
+            return summary
+
+        if not int(summary.get("accepted_count", 0) or 0):
+            summary["committed_buffer_instance_names"] = []
+        buf_write_mutated = _write_mutated(summary)
+        summary.update(_write_failure(summary, len(items), prior_changes=len(prior_resizes)))
+        if not summary["native_db_mutated"]:
+            summary["status"] = "rejected"
+        if prior_resizes:
+            # Untracked topology changes can invalidate resize node IDs.
+            # Withhold all undo records so C++ refreshes the actual state.
+            if buf_write_mutated and not summary.get("committed_buffer_instance_names"):
+                return {**summary, "accepted_count": 0, "committed_resizes": []}
+            summary["committed_resizes"] = prior_resizes
+        return summary
 
     def apply(values):
         items = list(values or ())
@@ -69,21 +94,19 @@ def commit_buffer_actions_verified(
         name_to_id = None
         if is_revert and buffer_items:
             buffer_summary = apply_buffers(buffer_items)
-            if (
-                buffer_summary.get("status") not in {"accepted", "ok"}
-                or buffer_summary.get("ok") is False
-                or int(buffer_summary.get("removed_count", 0)) != len(buffer_items)
-                or buffer_summary.get("failed_count")
-                or buffer_summary.get("rejected_count")
-            ):
-                return {**buffer_summary, "status": "rejected"}
+            if buffer_summary["status"] not in {"accepted", "ok"}:
+                return buffer_summary
             # Removal can renumber nodes. EccDB can export just geometry here,
             # leaving the verifier to refresh timing once after all reversions.
             if isinstance(raw_db, EccdbPlaceIOBackend):
                 geometry = raw_db.session.physical_table(fresh=True)
                 name_to_id = {name: i for i, name in enumerate(geometry.node_names)}
             elif refresh().get("status") != "ok":
-                return {**buffer_summary, "status": "refresh_failed"}
+                return {
+                    **buffer_summary,
+                    **_write_failure(buffer_summary, len(buffer_items)),
+                    "status": "refresh_failed",
+                }
         if name_to_id is None:
             name_to_id = getattr(raw_db.pydb, "node_name2id_map", None)
         by_node = {}
@@ -115,15 +138,18 @@ def commit_buffer_actions_verified(
                     sizing_summary = dict(
                         PlaceIOFunction.apply_sparse_sizing(raw_db, dedup_resizes) or {}
                     )
-            if not bool(sizing_summary.get("ok")) or int(
-                sizing_summary.get("accepted_count", 0) or 0
-            ) != len(dedup_resizes):
+            if not _sizing_write_complete(sizing_summary, len(dedup_resizes)):
+                removed = int(buffer_summary.get("removed_count", 0) or 0)
+                failure = _write_failure(sizing_summary, len(dedup_resizes), prior_changes=removed)
+                # Without confirmed undo records, C++ uses failed_count to
+                # refresh timing instead of attempting a partial rollback.
                 return {
-                    "status": "rejected",
+                    **sizing_summary,
+                    **failure,
+                    "status": "failed" if failure["native_db_mutated"] else "rejected",
                     "accepted_count": 0,
-                    "removed_count": buffer_summary.get("removed_count", 0),
-                    "rejected_count": len(items),
-                    "failed_count": 0,
+                    "removed_count": removed,
+                    "rejected_count": 0 if failure["native_db_mutated"] else len(items),
                     "committed_buffer_instance_names": [],
                     "committed_resizes": [],
                 }
@@ -155,13 +181,9 @@ def commit_buffer_actions_verified(
                     )
 
         if buffer_items and not is_revert:
-            buffer_summary = apply_buffers(buffer_items)
-        buf_status = str(buffer_summary.get("status") or "")
-        if buf_status not in {"accepted", "ok"}:
-            return {
-                **buffer_summary,
-                "committed_resizes": committed_resizes,
-            }
+            buffer_summary = apply_buffers(buffer_items, prior_resizes=committed_resizes)
+            if buffer_summary["status"] not in {"accepted", "ok"}:
+                return buffer_summary
         if is_revert:
             return {
                 **buffer_summary,

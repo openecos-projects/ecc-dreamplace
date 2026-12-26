@@ -7,6 +7,57 @@ ARTIFACT = "placeio_ecc_buffer_session"
 ARTIFACT_VERSION = 1
 
 
+def _buffer_write_complete(summary, expected, *, removing):
+    # ECCDB counts removals separately. Legacy inserts may omit "ok".
+    count_key = "removed_count" if removing else "accepted_count"
+    return (
+        summary.get("status") in {"accepted", "ok"}
+        and summary.get("ok") is not False
+        and int(summary.get(count_key, 0) or 0) == expected
+        and not int(summary.get("failed_count", 0) or 0)
+        and not int(summary.get("rejected_count", 0) or 0)
+    )
+
+
+def _sizing_write_complete(summary, expected):
+    return (
+        bool(summary.get("ok"))
+        and int(summary.get("accepted_count", 0) or 0) == expected
+        and not int(summary.get("failed_count", 0) or 0)
+        and not int(summary.get("rejected_count", 0) or 0)
+        and summary.get("status") not in {"failed", "rejected"}
+    )
+
+
+def _write_mutated(summary):
+    """Account for native changes even when an exception reports zero accepts."""
+    return bool(
+        int(summary.get("accepted_count", 0) or 0) > 0
+        or int(summary.get("removed_count", 0) or 0) > 0
+        or int(summary.get("failed_count", 0) or 0) > 0
+        or summary.get("topology_mutated")
+        or summary.get("requires_refresh")
+        or summary.get("status") == "failed"
+    )
+
+
+def _write_failure(summary, expected, *, prior_changes=0):
+    status = str(summary.get("status") or "")
+    failed = int(summary.get("failed_count", 0) or 0)
+    write_mutated = _write_mutated(summary)
+    mutated = write_mutated or prior_changes > 0
+    if status in {"", "accepted", "ok", "skipped"}:
+        status = "rejected"
+    return {
+        "ok": False,
+        "status": "failed" if mutated else status,
+        "native_db_mutated": mutated,
+        "topology_mutated": mutated,
+        "requires_refresh": mutated,
+        "failed_count": max(failed, expected if write_mutated else 0, prior_changes),
+    }
+
+
 class PlaceIOBufferSession:
     """Shadow transaction over one ``ECCPlaceIOBackend``.
 
@@ -171,14 +222,11 @@ class PlaceIOBufferSession:
             sizing_summary = dict(
                 PlaceIOFunction.apply_sparse_sizing(self.raw_db, resize_actions) or {}
             )
-            if not bool(sizing_summary.get("ok")) or int(
-                sizing_summary.get("accepted_count", 0) or 0
-            ) != len(resize_actions):
+            if not _sizing_write_complete(sizing_summary, len(resize_actions)):
                 self.state = "commit_failed"
                 return {
-                    "status": "rejected",
+                    **_write_failure(sizing_summary, len(resize_actions)),
                     "action_digest": digest,
-                    "native_db_mutated": int(sizing_summary.get("accepted_count", 0) or 0) > 0,
                     "sizing": sizing_summary,
                 }
         if buffer_actions:
@@ -190,24 +238,19 @@ class PlaceIOBufferSession:
                 )
                 or {}
             )
-            status = str(summary.get("status") or "")
-            accepted = int(summary.get("accepted_count", 0) or 0) + len(resize_actions)
-            if status not in {"accepted", "ok"} or accepted != len(actions):
+            if not _buffer_write_complete(
+                summary, len(buffer_actions), removing=bool(base_removals)
+            ):
                 self.state = "commit_failed"
-                summary.update(
-                    {
-                        "status": status or "rejected",
-                        "action_digest": digest,
-                        "native_db_mutated": accepted > 0,
-                    }
-                )
-                return summary
+                return {
+                    **summary,
+                    **_write_failure(
+                        summary, len(buffer_actions), prior_changes=len(resize_actions)
+                    ),
+                    "action_digest": digest,
+                }
         else:
-            summary = {
-                "status": "accepted",
-                "accepted_count": len(resize_actions),
-            }
-            accepted = len(resize_actions)
+            summary = {"status": "accepted", "accepted_count": len(resize_actions)}
 
         # The native transaction has already completed. A failed graph
         # refresh must not allow this session to insert the same batch again.
@@ -228,9 +271,9 @@ class PlaceIOBufferSession:
             {
                 "status": "committed",
                 "action_digest": digest,
-                "accepted_count": accepted,
+                "accepted_count": len(actions),
                 "removed_count": len(base_removals),
-                "inserted_count": 0 if base_removals else accepted,
+                "inserted_count": 0 if base_removals else len(actions),
                 "refresh_generation": int(getattr(self.raw_db, "refresh_generation", 0) or 0),
                 "refresh": dict(refresh_summary or {}),
                 "pydb_replaced": self.raw_db.pydb is new_pydb,

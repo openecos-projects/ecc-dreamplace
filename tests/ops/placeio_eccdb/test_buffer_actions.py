@@ -6,7 +6,11 @@ import numpy as np
 import pytest
 from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
-from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend, PlaceIOFunction
+from dreamplace.ops.placeio_eccdb.place_io import (
+    ColumnarPlaceTable,
+    EccdbPlaceIOBackend,
+    PlaceIOFunction,
+)
 
 
 class CountingPlaceDB(SimpleNamespace):
@@ -176,7 +180,7 @@ def test_buffer_name_planning_keeps_cached_base_occupancy(backend):
     assert backend.pydb._buffer_action_cache.occupied == {"buffer_coord", "source__buffer"}
 
 
-@pytest.mark.parametrize("name_type", [bytes, bytearray])
+@pytest.mark.parametrize("name_type", (bytes, bytearray))
 def test_buffer_name_planning_reserves_byte_names(backend, name_type):
     pydb = backend.pydb
     pydb.nodes = ["node", b"macro", name_type(b"buffer_coord")]
@@ -360,6 +364,21 @@ def test_native_buffer_exception_reports_revision_change(live_backend, remove, m
     assert raw._timing_carrier_dirty is mutated
 
 
+def test_skipped_insert_reports_no_committed_topology(live_backend):
+    live_backend.session.apply_buffer_actions.return_value = 0
+    actions = [buffer_action("BUF", 0, "u0/A")]
+    result = PlaceIOFunction.apply_buffer_actions(live_backend, actions, _action_digest(actions))
+
+    live_backend.session.apply_buffer_actions.assert_called_once()
+    assert result["ok"] and result["status"] == "skipped"
+    assert result["accepted_count"] == result["accepted_action_count"] == 0
+    assert result["committed_buffer_instance_names"] == []
+    assert "committed_downstream_net_names" not in result
+    assert "moved_load_pin_names" not in result
+    assert not result["topology_mutated"] and not result["requires_refresh"]
+    assert not live_backend.pydb.native_state_dirty
+
+
 @pytest.mark.parametrize("count", [0, 1])
 def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
     raw = live_backend
@@ -373,7 +392,7 @@ def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
     assert result["accepted_count"] == result["failed_count"] == result["rejected_count"] == 0
     assert result["accepted_action_count"] == count
     assert raw.backend_caps.supports_buffer_commit == bool(count)
-    assert result["removed_buffer_instance_names"] == ["u/buf"]
+    assert result["removed_buffer_instance_names"] == (["u/buf"] if count else [])
     assert result["committed_buffer_instance_names"] == []
     assert result["topology_mutated"] == result["requires_refresh"] == bool(count)
     assert raw.pydb.native_state_dirty == bool(count)
@@ -420,7 +439,8 @@ def test_direct_buffer_commit_rejects_bad_mode_before_any_write(live_backend, mo
     placedb = SimpleNamespace(rawdb=live_backend, backend_caps={"backend": "eccdb"})
     actions = [buffer_action("BUF", 0, "u/A")]
     request = SimpleNamespace(
-        actions=actions, action_digest=_action_digest(actions), commit_enabled=True, refresh_mode=mode
+        actions=actions, action_digest=_action_digest(actions),
+        commit_enabled=True, refresh_mode=mode,
     )
     with pytest.raises(ValueError, match="EccDB"):
         commit_buffer_request_to_ecc(owner, placedb, SimpleNamespace(), request)
@@ -437,7 +457,8 @@ def test_direct_eccdb_projection_and_commit_rebuild_topology(
 ):
     import torch
     from dreamplace.flows.discrete.buffer_commit import (
-        commit_buffer_request_to_ecc, project_window_buffer_request,
+        commit_buffer_request_to_ecc,
+        project_window_buffer_request,
     )
 
     params = SimpleNamespace(place_io_engine=engine)
@@ -473,7 +494,9 @@ def test_direct_eccdb_projection_and_commit_rebuild_topology(
     )
 
 
-@pytest.mark.parametrize("engine,mode", [("ecc", "full_rebuild"), ("eccdb", "full_rebuild"), ("openroad", "topo")])
+@pytest.mark.parametrize(
+    "engine,mode", [("ecc", "full_rebuild"), ("eccdb", "full_rebuild"), ("openroad", "topo")]
+)
 def test_default_buffer_request_uses_backend_refresh_mode(engine, mode):
     from dreamplace.ops.buffer_insertion.buffering_lane import BufferingOptimizationLane
 

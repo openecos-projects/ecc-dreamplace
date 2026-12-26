@@ -1,5 +1,6 @@
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 from dreamplace.ops.placeio_ecc import commit_verify
@@ -266,7 +267,8 @@ def test_missing_baseline_metric_prevents_native_mutation(monkeypatch):
     assert "timing_after" not in result
 
 
-def test_partial_native_acceptance_is_reverted_and_cannot_be_kept(monkeypatch):
+@pytest.mark.parametrize("resize", [False, True])
+def test_partial_native_acceptance_is_reverted_and_cannot_be_kept(monkeypatch, resize):
     backend = FakeBackend(
         {"wns_ps": -100.0, "tns_ps": -1000.0},
         {0: (5.0, 50.0), 1: (5.0, 50.0)},
@@ -279,13 +281,19 @@ def test_partial_native_acceptance_is_reverted_and_cannot_be_kept(monkeypatch):
         return backend.apply_buffer_actions(actions[:1], digest)
 
     monkeypatch.setattr(PlaceIOFunction, "apply_buffer_actions", staticmethod(partial))
+    sizing = Mock(return_value={"ok": True, "accepted_count": 1})
+    monkeypatch.setattr(PlaceIOFunction, "apply_sparse_sizing", sizing)
+    actions = [_action(0), _action(1)]
+    if resize:
+        actions.insert(0, _resize())
     result = commit_verify.commit_buffer_actions_verified(
-        backend,
-        [_action(0), _action(1)],
-        reader=lambda pydb: pydb.timing,
+        backend, actions, reader=lambda pydb: pydb.timing,
     )
 
     assert result["status"] == "commit_failed"
+    assert [write.args[1][0]["action_kind"] for write in sizing.call_args_list] == (
+        ["resize_cell", "resize_revert"] if resize else []
+    )
     assert result["kept_count"] == 0
     assert result["timing_after"] == backend.base
     assert backend.committed == set()
@@ -306,6 +314,105 @@ def test_unknown_schema_is_rejected_before_native_mutation(monkeypatch):
 
     assert result["status"] == "unsupported_timing_schema"
     assert backend.calls == []
+
+
+def _resize():
+    return dict(
+        action_kind="resize_cell", node_id=0, instance_name="u", net_name="net0",
+        previous_cell_index=0, previous_master_name="X1",
+        target_cell_index=1, target_master_name="X2",
+    )
+
+
+def _record_native_summaries(monkeypatch):
+    # C++ records revert status and removals but does not export failure counts.
+    from dreamplace.ops.rebuffer import rebuffer_cpp
+
+    run = rebuffer_cpp.run_verified_buffer_commit
+    summaries = []
+
+    def verify(actions, prepare, apply, *args, **kwargs):
+        def record(items):
+            summary = apply(items)
+            summaries.append(summary)
+            return summary
+
+        return run(actions, prepare, record, *args, **kwargs)
+
+    monkeypatch.setattr(rebuffer_cpp, "run_verified_buffer_commit", verify)
+    return summaries
+
+
+@pytest.mark.parametrize("mutated", [True, False])
+def test_verified_sizing_failure_refreshes_only_dirty_timing(monkeypatch, mutated):
+    backend = FakeBackend({"wns_ps": -10.0, "tns_ps": -20.0}, {"u": (-2.0, -3.0)})
+    backend.refresh = Mock(wraps=backend.refresh)
+    _install(monkeypatch, backend)
+    summaries = _record_native_summaries(monkeypatch)
+
+    def resize(raw_db, items):
+        if mutated:
+            raw_db.committed.add("u")
+        return {
+            "ok": False, "status": "failed" if mutated else "rejected",
+            "accepted_count": 0, "failed_count": int(mutated),
+            "rejected_count": int(not mutated), "topology_mutated": mutated,
+            "requires_refresh": mutated, "message": "sizing error",
+        }
+
+    monkeypatch.setattr(PlaceIOFunction, "apply_sparse_sizing", staticmethod(resize))
+    result = commit_verify.commit_buffer_actions_verified(
+        backend, [_resize(), _action(0)], reader=lambda table: table.timing,
+    )
+
+    assert result["core"] == "cpp" and result["status"] == "commit_failed"
+    summary, = summaries
+    assert summary["accepted_count"] == 0 and not backend.calls
+    assert summary["failed_count"] == int(mutated)
+    assert summary["rejected_count"] == (0 if mutated else 2)
+    assert summary["topology_mutated"] is summary["requires_refresh"] is mutated
+    chunk, = result["chunks"]
+    assert chunk["commit_status"] == ("failed" if mutated else "rejected")
+    assert chunk["message"] == "sizing error"
+    assert result["timing_valid"]
+    if mutated:
+        backend.refresh.assert_called_once_with()
+        assert chunk["failed_commit_refresh"] == {"status": "ok"}
+        assert result["timing_after"] == {"wns_ps": -12.0, "tns_ps": -23.0}
+    else:
+        backend.refresh.assert_not_called()
+        assert "failed_commit_refresh" not in chunk
+        assert result["timing_after"] == backend.base
+
+
+def test_buffer_rejection_after_sizing_undoes_committed_resize(monkeypatch):
+    backend = FakeBackend({"wns_ps": -10.0, "tns_ps": -20.0}, {"u": (2.0, 3.0)})
+    _install(monkeypatch, backend)
+
+    def resize(raw_db, items):
+        if items[0]["action_kind"] == "resize_cell":
+            raw_db.committed.add("u")
+        else:
+            raw_db.committed.remove("u")
+        return {"ok": True, "accepted_count": 1}
+
+    monkeypatch.setattr(PlaceIOFunction, "apply_sparse_sizing", staticmethod(resize))
+    monkeypatch.setattr(PlaceIOFunction, "apply_buffer_actions", Mock(return_value={
+        "ok": False, "status": "rejected", "accepted_count": 0,
+        "failed_count": 0, "rejected_count": 1, "message": "insertion rejected",
+        # A backend may echo a planned name even though no insert succeeded.
+        "committed_buffer_instance_names": ["planned"],
+    }))
+    result = commit_verify.commit_buffer_actions_verified(
+        backend, [_resize(), _action(0)], reader=lambda table: table.timing,
+    )
+
+    assert result["status"] == "commit_failed"
+    chunk, = result["chunks"]
+    assert chunk["commit_status"] == "failed"
+    assert chunk["message"] == "insertion rejected"
+    assert chunk["revert_status"] == "accepted" and chunk["removed_count"] == 1
+    assert not backend.committed and result["timing_after"] == backend.base
 
 
 def test_commit_verify_commits_and_reverts_resize_cell_actions(monkeypatch):
@@ -421,11 +528,7 @@ def test_mixed_rollback_refreshes_legacy_carrier_before_reverting_resize(monkeyp
 
     monkeypatch.setattr(commit_verify, "refresh_python_timing_carrier", refresh)
     monkeypatch.setattr(PlaceIOFunction, "apply_sparse_sizing", staticmethod(resize))
-    action = dict(
-        action_kind="resize_cell", node_id=0, instance_name="u", net_name="net0",
-        previous_cell_index=0, previous_master_name="X1",
-        target_cell_index=1, target_master_name="X2",
-    )
+    action = _resize()
     result = commit_verify.commit_buffer_actions_verified(
         backend, [action, _action(0)], reader=lambda table: dict(table.timing)
     )
@@ -433,27 +536,19 @@ def test_mixed_rollback_refreshes_legacy_carrier_before_reverting_resize(monkeyp
     assert writes == [("resize_cell", 0), ("resize_revert", 1)]
 
 
-@pytest.mark.parametrize("failure", [None, "remove", "resize", "missing_name"])
-def test_eccdb_mixed_rollback_resolves_post_removal_node_ids(monkeypatch, failure):
-    from unittest.mock import Mock, call
-
+def _eccdb_backend(monkeypatch, snapshots):
     from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
     from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend
 
     raw = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    raw.database = SimpleNamespace(revision=0)
     raw.timing_enabled = True
     raw.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
     raw.session = Mock()
-    raw.session.apply_sizing.side_effect = [1, 0 if failure == "resize" else 1]
-    raw.session.apply_buffer_actions.return_value = 1
-    raw.session.remove_buffer_actions.return_value = 0 if failure == "remove" else 1
     raw.buffer_actions = Mock(return_value=[
         {"instance_name": "buf", "net_name": "downstream", "sink_pins": ["v:A"]}
     ])
-    raw.session.physical_table.return_value = SimpleNamespace(
-        node_names=["v", "missing" if failure == "missing_name" else "u"]
-    )
-    snapshots = iter([["u", "v"], ["buf", "u", "v"], ["v", "u"]])
+    raw.session.apply_sizing.return_value = 1
 
     def refresh(raw_db):
         names = next(snapshots)
@@ -468,12 +563,107 @@ def test_eccdb_mixed_rollback_resolves_post_removal_node_ids(monkeypatch, failur
         return raw_db.pydb, {"status": "ok"}
 
     refresh(raw)
-    monkeypatch.setattr(commit_verify, "refresh_python_timing_carrier", refresh)
-    resize = dict(
-        action_kind="resize_cell", node_id=0, instance_name="u", net_name="net0",
-        previous_cell_index=0, previous_master_name="X1",
-        target_cell_index=1, target_master_name="X2",
+    refresh_spy = Mock(wraps=refresh)
+    monkeypatch.setattr(commit_verify, "refresh_python_timing_carrier", refresh_spy)
+    return raw, refresh_spy
+
+
+@pytest.mark.parametrize("refresh_ok", [True, False])
+def test_dirty_buffer_error_after_sizing_refreshes_without_partial_undo(monkeypatch, refresh_ok):
+    raw, refresh = _eccdb_backend(monkeypatch, iter([["u", "v"], ["buf", "u", "v"]]))
+    if not refresh_ok:
+        refresh.side_effect = RuntimeError("refresh failed")
+    summaries = _record_native_summaries(monkeypatch)
+
+    def fail_insert(*args):
+        raw.database.revision += 1
+        raise RuntimeError("native insert error")
+
+    raw.session.apply_buffer_actions.side_effect = fail_insert
+    result = commit_verify.commit_buffer_actions_verified(
+        raw, [_resize(), _action(0)],
+        reader=lambda table: {"wns_ps": -10.0 if "buf" in table.node_names else 0.0, "tns_ps": 0.0},
     )
+
+    assert result["core"] == "cpp" and result["status"] == "commit_failed"
+    raw.session.apply_buffer_actions.assert_called_once()
+    raw.session.apply_sizing.assert_called_once_with([0], ["X2"])
+    raw.session.remove_buffer_actions.assert_not_called()
+    summary, = summaries
+    assert summary["accepted_count"] == 0 and summary["failed_count"] > 0
+    assert summary["committed_resizes"] == summary["committed_buffer_instance_names"] == []
+    assert summary["topology_mutated"] is summary["requires_refresh"] is True
+    chunk, = result["chunks"]
+    assert chunk["commit_status"] == "failed" and chunk["message"] == "native insert error"
+    assert "revert_status" not in chunk
+    refresh.assert_called_once_with(raw)
+    if not refresh_ok:
+        assert chunk["failed_commit_refresh"]["status"] == "failed"
+        assert not result["timing_valid"] and "timing_after" not in result
+        assert raw.pydb.native_state_dirty
+        return
+    assert chunk["failed_commit_refresh"] == {"status": "ok"}
+    assert result["timing_valid"] and not raw.pydb.native_state_dirty
+    assert result["timing_after"] == {"wns_ps": -10.0, "tns_ps": 0.0}
+
+
+@pytest.mark.parametrize("resize", [False, True])
+def test_eccdb_zero_accept_only_undoes_prior_resize(monkeypatch, resize):
+    raw, refresh = _eccdb_backend(monkeypatch, iter([["u", "v"], ["u", "v"]]))
+    raw.session.apply_buffer_actions.return_value = 0
+    actions = [_resize(), _action(0)] if resize else [_action(0)]
+    result = commit_verify.commit_buffer_actions_verified(
+        raw, actions, reader=lambda table: {"wns_ps": -10.0, "tns_ps": -20.0},
+    )
+
+    assert result["core"] == "cpp" and result["status"] == "commit_failed"
+    assert result["timing_valid"] and result["timing_after"] == result["timing_before"]
+    raw.session.apply_buffer_actions.assert_called_once()
+    raw.session.remove_buffer_actions.assert_not_called()
+    raw.session.physical_table.assert_not_called()
+    chunk, = result["chunks"]
+    assert chunk["committed_buffer_instance_names"] == []
+    assert "failed_commit_refresh" not in chunk
+    if resize:
+        assert raw.session.apply_sizing.call_args_list == [call([0], ["X2"]), call([0], ["X1"])]
+        assert chunk["revert_status"] == "accepted" and chunk["removed_count"] == 1
+        assert chunk["revert_refresh"] == {"status": "ok"}
+        refresh.assert_called_once_with(raw)
+    else:
+        assert chunk["commit_status"] == "rejected"
+        assert "revert_status" not in chunk
+        raw.session.apply_sizing.assert_not_called()
+        refresh.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "failure", [None, "remove", "resize", "missing_name", "dirty_remove", "dirty_resize"]
+)
+def test_eccdb_mixed_rollback_resolves_post_removal_node_ids(monkeypatch, failure):
+    snapshots = iter([["u", "v"], ["buf", "u", "v"], ["v", "u"]])
+    raw, _ = _eccdb_backend(monkeypatch, snapshots)
+    summaries = _record_native_summaries(monkeypatch)
+
+    def fail_write(*args):
+        raw.database.revision += 1
+        raise RuntimeError("native revert error")
+
+    def apply_sizing(nodes, names):
+        if names == ["X3"]:
+            return 1
+        if failure == "dirty_resize":
+            fail_write()
+        return 0 if failure == "resize" else 1
+
+    raw.session.apply_sizing.side_effect = apply_sizing
+    raw.session.apply_buffer_actions.return_value = 1
+    raw.session.remove_buffer_actions.return_value = 0 if failure == "remove" else 1
+    if failure == "dirty_remove":
+        raw.session.remove_buffer_actions.side_effect = fail_write
+    raw.session.physical_table.return_value = SimpleNamespace(
+        node_names=["v", "missing" if failure == "missing_name" else "u"]
+    )
+    resize = _resize()
     again = dict(resize, previous_cell_index=1, previous_master_name="X2",
                  target_cell_index=2, target_master_name="X3")
     result = commit_verify.commit_buffer_actions_verified(
@@ -483,10 +673,21 @@ def test_eccdb_mixed_rollback_resolves_post_removal_node_ids(monkeypatch, failur
     assert result["status"] == ("revert_failed" if failure else "ok")
     raw.session.remove_buffer_actions.assert_called_once_with(["buf"])
     expected = [call([0], ["X3"])]
-    if failure not in ("remove", "missing_name"):
+    if failure not in ("remove", "dirty_remove", "missing_name"):
         expected.append(call([1], ["X1"]))
     assert raw.session.apply_sizing.call_args_list == expected
     assert result["kept_buffer_count"] == result["kept_resize_count"] == 0
+    if failure in {"dirty_remove", "dirty_resize", "resize", "remove"}:
+        reverted = summaries[-1]
+        # Even a clean resize rejection follows an already applied removal.
+        dirty = failure != "remove"
+        assert result["chunks"][0]["revert_status"] == ("failed" if dirty else "rejected")
+        assert reverted["failed_count"] == int(dirty)
+        assert reverted["topology_mutated"] is reverted["requires_refresh"] is dirty
+        assert reverted["removed_count"] == int(failure in {"resize", "dirty_resize"})
+        assert not result["timing_valid"]
+        if failure.startswith("dirty"):
+            assert reverted["message"] == "native revert error"
     if failure is None:
         raw.session.physical_table.assert_called_once_with(fresh=True)
         assert list(snapshots) == []

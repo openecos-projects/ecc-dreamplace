@@ -129,3 +129,58 @@ def recover_active_cell_padding(params, placedb, data_collections, pos: torch.Te
     no-op when ``params.cell_padding_x <= 0``.
     """
     return set_active_cell_padding(params, placedb, data_collections, pos, 0.0)
+
+
+# ``Params.toJson`` leaves out names with a leading underscore, so the record
+# travels with the run without becoming a parameter.
+_REPORT_ATTR = "_cell_padding_report"
+
+
+def record_requested_cell_padding(params, padding_x: float, site_width: float) -> None:
+    """Remember the horizontal cell padding a run was asked for.
+
+    The first request stands: a database rebuilt later in the run starts from
+    whatever padding is active by then.
+    """
+    if isinstance(getattr(params, _REPORT_ATTR, None), dict):
+        return
+    setattr(
+        params,
+        _REPORT_ATTR,
+        {
+            "requested_x": float(padding_x),
+            "effective_x": float(padding_x),
+            "site_width": float(site_width),
+            "reduced_by": [],
+        },
+    )
+
+
+def record_cell_padding_reduction(params, padding_x: float, reason: str) -> None:
+    """Remember that the run lowered the horizontal cell padding, and why."""
+    report = getattr(params, _REPORT_ATTR, None)
+    if not isinstance(report, dict) or float(padding_x) >= report["effective_x"]:
+        return
+    report["effective_x"] = float(padding_x)
+    if reason not in report["reduced_by"]:
+        report["reduced_by"].append(reason)
+
+
+def cell_padding_report(params):
+    """Return the padding a run was asked for and the lowest it fell back to.
+
+    Both are in placement sites. ``reduced_by`` names what lowered the padding:
+    ``utilization`` when the padded cells would not fit the placeable area,
+    ``legalization`` when legalization failed with the padding and was retried
+    with less. It is empty when the run kept the padding it was asked for.
+    Returns ``None`` when no padding was requested.
+    """
+    report = getattr(params, _REPORT_ATTR, None)
+    if not isinstance(report, dict):
+        return None
+    site_width = report["site_width"] if report["site_width"] > 0 else 1.0
+    return {
+        "requested_sites": int(round(report["requested_x"] / site_width)),
+        "effective_sites": int(round(report["effective_x"] / site_width)),
+        "reduced_by": list(report["reduced_by"]),
+    }

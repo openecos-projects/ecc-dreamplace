@@ -88,9 +88,9 @@ def make_engine(args, overrides=None):
     args.output.mkdir(parents=True, exist_ok=False)
     pdk, inputs = manifest["pdk"], manifest["inputs"]
     parent = Path(__file__).resolve().parents[6]
-    params = _load_params_json(
-        parent / "chipcompiler/tools/ecc_dreamplace/configs/dreamplace_ecc.json"
-    )
+    configs = parent / "chipcompiler/tools/ecc_dreamplace/configs"
+    params = _load_params_json(configs / "defaults/dreamplace_ecc.json")
+    params.fromJson(json.loads((configs / "pdk/ics55-v2/dreamplace_ecc.json").read_text()))
     params.fromJson(
         {
             "place_io_engine": args.backend,
@@ -107,7 +107,7 @@ def make_engine(args, overrides=None):
             "num_bins_x": 32,
             "num_bins_y": 32,
             "enable_fillers": 0,
-            "cell_padding_x": 0,
+            "cell_padding_sites": 0,
             "macro_halo_x": 0,
             "macro_halo_y": 0,
             "target_density": 0.8,
@@ -185,13 +185,15 @@ def run(args):
         return operator
 
     old_operator = route("initial")
+    profile = json.loads(args.manifest.read_text())["profile"]
+    source_master, target_master = profile["buffer_large"], profile["buffer_larger"]
     cell_names = [name(c) for c in db.flat_libcell_names]
     chosen = next(
-        (i for i in range(db.num_movable_nodes) if master(db.pydb, i) == "BUFX1P4H7L"), None
+        (i for i in range(db.num_movable_nodes) if master(db.pydb, i) == source_master), None
     )
-    assert chosen is not None and "BUFX3H7L" in cell_names
+    assert chosen is not None and target_master in cell_names
     selected_name = name(db.node_names[chosen])
-    db.inst_cell_id[chosen] = cell_names.index("BUFX3H7L")
+    db.inst_cell_id[chosen] = cell_names.index(target_master)
     sizing = db.write_sizing_back()
     assert sizing["accepted_count" if args.backend == "ecc" else "applied"] == 1, sizing
     mutation_backend = physical_mutation_backend_for(db)
@@ -201,7 +203,7 @@ def run(args):
     after_sizing_operator = route("after_sizing")
     assert after_sizing_operator is not old_operator
     assert records[0]["snapshot"]["counts"] == records[1]["snapshot"]["counts"]
-    assert records[1]["snapshot"]["nodes"][selected_name] == "BUFX3H7L"
+    assert records[1]["snapshot"]["nodes"][selected_name] == target_master
     native = db.pydb
     clock_nets = {
         name(native.net_names[int(native.pin2net_map[int(pin)])])
@@ -222,8 +224,8 @@ def run(args):
         "net_name": name(native.net_names[signal_net]),
         "buffer_main_type_index": 0,
         "bsu": 0,
-        "buffer_master_id": cell_names.index("BUFX3H7L"),
-        "buffer_master_name": "BUFX3H7L",
+        "buffer_master_id": cell_names.index(target_master),
+        "buffer_master_name": target_master,
         "candidate_location_x_dbu": 10000,
         "candidate_location_y_dbu": 10000,
         "driver_pin_name": name(native.pin_names[driver]).replace(":", "/"),

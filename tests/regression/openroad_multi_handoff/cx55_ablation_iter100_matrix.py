@@ -11,6 +11,7 @@ import threading
 import time
 import types
 from collections import Counter
+from pathlib import Path
 
 
 THIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -18,11 +19,6 @@ PROJECT_ROOT = os.path.abspath(os.path.join(THIS_DIR, "..", "..", ".."))
 AIEDA_ROOT = os.path.abspath(os.path.join(PROJECT_ROOT, "..", ".."))
 INSTALL_ROOT = os.path.join(PROJECT_ROOT, "install")
 PARAMS_SCHEMA = os.path.join(PROJECT_ROOT, "dreamplace", "params.json")
-BASELINE_ROOT = (
-    "/nfs/share/home/sxr/routability_benchmark/dataset_cx55/ablation_runs/"
-    "2026-03-20_cx55_soft_L_full_ablation_v1/workspaces/baseline"
-)
-TECH_LEF = "/nfs/share/home/qiming/icsprout55-pdk/prtech/techLEF/N551P6M.lef"
 
 TARGET_DESIGNS = ("APU", "PPU", "BM64")
 VARIANTS = (
@@ -197,11 +193,24 @@ def prepare_runtime_modules(mpl_config_dir):
 
 
 def design_workspace(design):
-    return os.path.join(BASELINE_ROOT, design, "workspace")
+    root = os.environ.get("ECC_ICS55_BASELINE_ROOT")
+    if not root:
+        raise RuntimeError("Set ECC_ICS55_BASELINE_ROOT to the ICS55 v2 design workspaces")
+    return os.path.join(os.path.expanduser(root), design, "workspace")
 
 
-def load_design_config(design):
+def ics55_tech_lef():
+    default_root = Path(PROJECT_ROOT).parents[3] / "pdk" / "icsprout55-pdk"
+    root = Path(os.environ.get("ECC_PDK_ROOT") or default_root).expanduser().resolve()
+    marker = root / "VERSION"
+    if marker.is_file() and marker.read_text(encoding="utf-8").strip() != "ics55-v2":
+        raise ValueError(f"Expected an ICS55 v2 PDK at {root}")
+    return root / "prtech" / "techLEF" / "N551P6M_ecos.lef"
+
+
+def load_design_config(design, tech_lef=None):
     workspace = design_workspace(design)
+    tech_lef = str(tech_lef or ics55_tech_lef())
     config_root = os.path.join(workspace, "config")
     param_path = os.path.join(config_root, "dreamplace_config", "param.json")
     tech_path = os.path.join(config_root, "tech_path.json")
@@ -226,7 +235,7 @@ def load_design_config(design):
             tech_path,
             design_path,
             workspace_path,
-            TECH_LEF,
+            tech_lef,
             def_input,
             verilog_input,
             sdc_path,
@@ -242,7 +251,7 @@ def load_design_config(design):
         "config_root": config_root,
         "param_path": param_path,
         "param_data": param_data,
-        "tech_lef": TECH_LEF,
+        "tech_lef": tech_lef,
         "lef_paths": lef_paths,
         "lib_paths": lib_paths,
         "def_input": def_input,
@@ -793,8 +802,9 @@ def run_one(
     target_iter=100,
     trigger_period=None,
     plot_interval=None,
+    tech_lef=None,
 ):
-    design_config = load_design_config(design)
+    design_config = load_design_config(design, tech_lef)
     artifact_root = artifact_root_for(design_config["design"], variant, artifact_base)
     os.makedirs(artifact_root, exist_ok=True)
     run_dir = make_run_dir(artifact_root, design_config["design"], variant)

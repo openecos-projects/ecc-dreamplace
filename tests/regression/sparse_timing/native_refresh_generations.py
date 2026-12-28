@@ -139,8 +139,8 @@ def run(args):
             previous.append(timing)
             target.write_text(json.dumps(report, indent=2))
 
-        checkpoint("BUFX2H7R")
-        for master in ("BUFX4H7R", "BUFX1H7R"):
+        checkpoint("BUFX2_9TSVT")
+        for master in ("BUFX4_9TSVT", "BUFX1_9TSVT"):
             pydb = backend.pydb
             names = [str(row[0]) for row in pydb.flat_libcell_info]
             cells = [

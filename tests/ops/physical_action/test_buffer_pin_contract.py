@@ -223,6 +223,29 @@ def test_apply_buffer_actions_normalizes_requested_count_and_checks_completeness
     assert not is_complete_buffer_commit({"status": "accepted", "ok": True, "accepted_action_count": 3})
 
 
+def test_removal_counts_are_strict_and_idempotent():
+    raw = {"status": "accepted", "action_count": 2, "accepted_count": 0, "removed_count": 2}
+    assert is_complete_buffer_commit(raw, expected_count=2, removing=True)
+    assert not is_complete_buffer_commit(raw, expected_count=2)
+    summary, complete = finalize_buffer_commit_summary(raw, expected_count=2, removing=True)
+    assert complete and summary["accepted_action_count"] == 2 and summary["accepted_count"] == 0
+    again = finalize_buffer_commit_summary(summary, expected_count=2, removing=True)
+    assert again == (summary, True)
+    for bad in (1, 3, True, 2.0, "2", None):
+        malformed = dict(summary, removed_count=bad)
+        assert not is_complete_buffer_commit(malformed, expected_count=2, removing=True)
+
+
+@pytest.mark.parametrize("flag", ["native_db_mutated", "topology_mutated"])
+def test_failed_native_buffer_commit_retains_refresh_obligation(flag):
+    summary, complete = finalize_buffer_commit_summary(
+        {"status": "failed", flag: True, "refresh_required": False, "requires_refresh": False},
+        expected_count=1,
+    )
+    assert not complete and summary["ok"] is False
+    assert summary[flag] is summary["refresh_required"] is summary["requires_refresh"] is True
+
+
 def test_ecc_mutation_backend_downgrades_incomplete_accepted_summary(monkeypatch):
     from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
     from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend

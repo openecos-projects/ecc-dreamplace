@@ -190,6 +190,12 @@ class ColumnarPlaceTable(TopologyRows):
         return getattr(self.geometry, name)
 
     @property
+    def buffer_master_pins(self):
+        """Older native tables expose only timing arcs, without pin eligibility."""
+        pins = getattr(self.timing, "buffer_master_pins", None)
+        return pins if pins is not None else getattr(self.geometry, "buffer_master_pins", None)
+
+    @property
     def native_state_dirty(self):
         return bool(getattr(self.backend, "_timing_carrier_dirty", False))
 
@@ -361,7 +367,7 @@ class _SessionWrites:
                 if not all(isinstance(name, str) and name.strip() for name in instance_names):
                     raise ValueError("buffer_remove requires a nonblank string instance_name")
                 revision_before = _native_revision(self.backend)
-                removed = int(self.backend.session.remove_buffer_actions(instance_names))
+                removed = self.backend.session.remove_buffer_actions(instance_names)
             elif kinds == {"buffer_insert"}:
                 native = self.backend.buffer_actions(actions)
                 session = self.backend.session
@@ -372,7 +378,7 @@ class _SessionWrites:
                 raise ValueError("mixed or unsupported placement buffer actions")
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
             summary = self._native_write_error(revision_before, len(actions), error)
-            return {**summary, "removed_count": 0}
+            return {**summary, "native_db_mutated": summary["topology_mutated"], "removed_count": 0}
         mutated = bool(accepted or removed)
         if mutated:
             self.backend._timing_carrier_dirty = True
@@ -383,6 +389,7 @@ class _SessionWrites:
             "removed_count": removed,
             "rejected_count": 0,
             "failed_count": 0,
+            "native_db_mutated": mutated,
             "topology_mutated": mutated,
             "requires_refresh": mutated,
             "removed_buffer_instance_names": instance_names if removed > 0 else [],
@@ -626,6 +633,28 @@ class EccdbPlaceIOBackend:
 
     @staticmethod
     def _resolve_buffer_arcs(pydb, missing_masters):
+        from dreamplace.ops.physical_action.buffer_action import validate_buffer_pin_pair
+
+        # A missing entry in an exported eligibility table is a non-buffer.
+        # Only older tables without this column may infer pins from timing arcs.
+        master_pins = getattr(pydb, "buffer_master_pins", None)
+        if master_pins is not None:
+            resolved = {}
+            for master, index in missing_masters.items():
+                pair = master_pins[index] if index < len(master_pins) else None
+                if pair is None:
+                    raise ValueError(f"non-buffer master {master!r}")
+                resolved[master] = validate_buffer_pin_pair(pair)
+            return resolved
+
+        families = getattr(pydb, "buffer_main_type_candidate_indices", None)
+        if families is not None:
+            eligible = set(families)
+            cells = pydb.flat_libcell_info
+            for master, index in missing_masters.items():
+                if index >= len(cells) or cells[index][1] not in eligible:
+                    raise ValueError(f"non-buffer master {master!r}")
+
         ports_by_index = {}
         pin_starts = pydb.cell_id_2_libpin_id_start
         pin_names = pydb.flat_lib_pin_names
@@ -658,6 +687,8 @@ class EccdbPlaceIOBackend:
         return resolved
 
     def buffer_actions(self, actions):
+        from dreamplace.ops.physical_action.buffer_action import parse_declared_buffer_pins
+
         ordered_actions = sorted(enumerate(actions), key=_buffer_commit_order)
         if not ordered_actions:
             return []
@@ -681,6 +712,7 @@ class EccdbPlaceIOBackend:
         counters = {}
         netlist = self.database.netlist
         for index, action in ordered_actions:
+            declared = parse_declared_buffer_pins(action)
             sink_pins = list(action.get("downstream_pin_names") or [action["load_pin_name"]])
             net = action["net_name"]
             master = action["buffer_master_name"]
@@ -701,6 +733,10 @@ class EccdbPlaceIOBackend:
             pins = arcs.get(master)
             if pins is None:
                 raise ValueError(f"buffer master {master!r} has no unique input/output arc")
+            if declared is not None and declared != pins:
+                raise ValueError(
+                    f"buffer pin mismatch for {master!r}: declared {declared!r}, expected {pins!r}"
+                )
             input_pin, output_pin = pins
             name = _unique_buffer_name("buffer_coord", occupied, counters, netlist)
             downstream = _unique_buffer_name(f"{net}__buffer", occupied, counters, netlist)
@@ -853,28 +889,10 @@ class PlaceIOFunction:
 
     @staticmethod
     def apply_buffer_actions(raw_db, actions, action_digest):
-        if not raw_db.timing_enabled:
-            raise RuntimeError("ECC backend does not support buffer commit")
-        actions = list(actions)
-        try:
-            summary = dict(raw_db.pydb.apply_buffer_actions(actions, action_digest))
-        except AttributeError as exc:
-            raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
-        if "action_count" not in summary:
-            summary.setdefault("requested_action_count", len(actions))
-        summary.setdefault("removed_count", 0)
-        # ECCDB reports insertions and removals separately. Both change topology.
-        summary["accepted_action_count"] = int(summary["accepted_count"]) + int(
-            summary["removed_count"]
-        )
-        summary["rejected_action_count"] = int(summary["rejected_count"])
-        summary["failed_action_count"] = int(summary["failed_count"])
-        if "requires_refresh" in summary:
-            summary["refresh_required"] = summary["requires_refresh"]
-        if (
-            summary.get("status") in {"accepted", "ok"}
-            and summary["accepted_action_count"] > 0
-        ):
+        from dreamplace.ops.placeio_common.physical_mutation import apply_native_buffer_actions
+
+        summary, complete = apply_native_buffer_actions(raw_db, actions, action_digest)
+        if complete:
             PlaceIOFunction._promote(raw_db, supports_buffer_commit=True)
         return summary
 

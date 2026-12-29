@@ -22,8 +22,15 @@ def parse_declared_buffer_pins(action: Mapping[str, Any]) -> tuple[str, str] | N
         raise ValueError(
             "buffer_input_pin_name and buffer_output_pin_name must be declared together"
         )
-    pin_in = _validate_pin_name(raw_in, "buffer_input_pin_name")
-    pin_out = _validate_pin_name(raw_out, "buffer_output_pin_name")
+    return validate_buffer_pin_pair((raw_in, raw_out))
+
+
+def validate_buffer_pin_pair(pin_pair: tuple[str, str] | list[str]) -> tuple[str, str]:
+    """Validate a native buffer master's ordered input and output pins."""
+    if not isinstance(pin_pair, (tuple, list)) or len(pin_pair) != 2:
+        raise ValueError("buffer pin pair must contain exactly (input_pin, output_pin)")
+    pin_in = _validate_pin_name(pin_pair[0], "buffer_input_pin_name")
+    pin_out = _validate_pin_name(pin_pair[1], "buffer_output_pin_name")
     if pin_in == pin_out:
         raise ValueError("buffer input and output pins must differ")
     return pin_in, pin_out
@@ -35,12 +42,7 @@ def attach_declared_buffer_pins(
     """Attach a validated canonical (input_pin, output_pin) pair onto an action."""
     if pin_pair is None:
         return action
-    if not isinstance(pin_pair, (tuple, list)) or len(pin_pair) != 2:
-        raise ValueError("buffer pin pair must contain exactly (input_pin, output_pin)")
-    pin_in = _validate_pin_name(pin_pair[0], "buffer_input_pin_name")
-    pin_out = _validate_pin_name(pin_pair[1], "buffer_output_pin_name")
-    if pin_in == pin_out:
-        raise ValueError("buffer input and output pins must differ")
+    pin_in, pin_out = validate_buffer_pin_pair(pin_pair)
     action["buffer_input_pin_name"] = pin_in
     action["buffer_output_pin_name"] = pin_out
     return action
@@ -113,9 +115,10 @@ def is_complete_buffer_commit(
     if summary.get("ok") is False:
         return False
     requested = commit_count(summary, "requested_action_count", "action_count")
-    if removing:
-        if parse_nonnegative_int(summary.get("removed_count")) != requested:
-            return False
+    removed = parse_nonnegative_int(summary.get("removed_count", 0))
+    if removed != (requested if removing else 0):
+        return False
+    if removing and "accepted_action_count" not in summary:
         summary = normalize_buffer_commit_summary(summary, removing=True)
     accepted = commit_count(summary, "accepted_action_count", "accepted_count")
     rejected = commit_count(summary, "rejected_action_count", "rejected_count", default=0)
@@ -161,8 +164,10 @@ def finalize_buffer_commit_summary(
             normalized["reason"] = normalized.get("reason") or "incomplete_buffer_commit"
         normalized["ok"] = False
     dirty = bool(
-        normalized.get("native_db_mutated") or normalized.get("topology_mutated")
-        or normalized.get("requires_refresh") or normalized.get("refresh_required")
+        normalized.get("native_db_mutated")
+        or normalized.get("topology_mutated")
+        or normalized.get("requires_refresh")
+        or normalized.get("refresh_required")
     )
     if dirty or not complete:
         normalized["refresh_required"] = normalized["requires_refresh"] = dirty

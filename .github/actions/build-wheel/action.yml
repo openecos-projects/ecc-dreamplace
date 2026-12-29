@@ -92,6 +92,7 @@ runs:
         repo_root="$PWD"
         cd /tmp
         "$repo_root/.venv/bin/python" -m pytest -q --import-mode=importlib \
+          "$repo_root/tests/ops/physical_action/test_buffer_pin_contract.py" \
           "$repo_root/tests/ops/replay_capture_unittest.py" \
           "$repo_root/tests/ops/placeio_ecc/test_replay_transactions.py" \
           "$repo_root/tests/ops/placeio_ecc/test_repair_design_commit.py" \

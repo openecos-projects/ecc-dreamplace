@@ -3,6 +3,26 @@
 import os
 
 
+def apply_native_buffer_actions(raw_db, actions, action_digest):
+    """Validate a native batch before either ECC adapter promotes its capabilities."""
+    from dreamplace.ops.physical_action.buffer_action import finalize_buffer_commit_summary
+
+    if not raw_db.timing_enabled:
+        raise RuntimeError("ECC backend does not support buffer commit")
+    actions = list(actions)
+    try:
+        summary = dict(raw_db.pydb.apply_buffer_actions(actions, action_digest) or {})
+    except AttributeError as exc:
+        raise RuntimeError("ECC native PyPlaceDB has no buffer transaction") from exc
+    summary.setdefault("removed_count", 0)
+    return finalize_buffer_commit_summary(
+        summary,
+        expected_count=len(actions),
+        fill_missing_requested=True,
+        removing=all(a.get("action_kind") == "buffer_remove" for a in actions),
+    )
+
+
 def write_native_def(placedb, filename):
     """Write the current native DB, shared by commits and route handoffs."""
     backend = _capabilities(placedb).get("backend")

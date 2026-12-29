@@ -564,6 +564,32 @@ def test_commit_counts_only_buffer_inserts_after_sizing(monkeypatch, insert):
     assert result["accepted_count"] == len(actions)
 
 
+def test_rejection_after_resize_preserves_dirty_session_counts():
+    raw = _eccdb_backend()
+    raw.session.apply_sizing.return_value = 1
+    raw.buffer_actions = Mock(side_effect=ValueError("buffer pin mismatch"))
+    session = PlaceIOBufferSession(raw, timing_model=SimpleNamespace(sparse_timing_view=True))
+    session.begin()
+    session.apply([
+        {
+            "action_kind": "resize_cell", "net_name": "net0", "instance_name": "u",
+            "node_id": 0, "target_cell_index": 1, "target_master_name": "X2",
+        },
+        _action("net0", 100, 200),
+    ])
+
+    result = session.commit()
+
+    assert result["status"] == "failed" and not result["ok"]
+    assert result["native_db_mutated"] and result["topology_mutated"]
+    assert result["requires_refresh"] and result["refresh_required"]
+    assert result["requested_action_count"] == 2
+    assert result["accepted_count"] == result["accepted_action_count"] == 1
+    assert result["resized_count"] == 1
+    assert result["removed_count"] == result["inserted_count"] == 0
+    raw.session.apply_buffer_actions.assert_not_called()
+
+
 def test_remove_base_buffers_commits_native_removal_batch(monkeypatch):
     raw_db = _eccdb_backend()
     raw_db.session.remove_buffer_actions.return_value = 2

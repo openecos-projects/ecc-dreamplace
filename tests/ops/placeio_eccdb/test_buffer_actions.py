@@ -330,6 +330,74 @@ def live_backend(backend):
     return backend
 
 
+@pytest.mark.parametrize("source", ["timing", "geometry", "arcs"])
+def test_buffer_pins_checked_on_every_action_including_cached_masters(live_backend, source):
+    table = live_backend.pydb
+    assert table.buffer_master_pins is None
+    if source != "arcs":
+        pairs = [("I", "Z"), None, None, None, None]
+        getattr(table, source).buffer_master_pins = pairs
+        assert table.buffer_master_pins is pairs
+    expected = ("A", "Y") if source == "arcs" else ("I", "Z")
+    action = buffer_action("BUF", 0, "u/A")
+    action.update(buffer_input_pin_name=expected[0], buffer_output_pin_name=expected[1])
+    row, = live_backend.buffer_actions([action])
+    assert (row["input_pin"], row["output_pin"]) == expected
+
+    wrong = dict(action, buffer_input_pin_name="wrong")
+    partial = dict(action, buffer_output_pin_name=None)
+    for invalid in (wrong, partial):
+        actions = [action, invalid]
+        result = PlaceIOFunction.apply_buffer_actions(
+            live_backend, actions, _action_digest(actions)
+        )
+        assert result["status"] == "rejected" and result["rejected_count"] == 2
+        assert not result["requires_refresh"]
+    assert not live_backend.session.mock_calls
+
+
+def test_legacy_non_buffer_family_rejected_even_with_single_arc(backend):
+    backend.pydb.buffer_main_type_candidate_indices = [1]
+    backend.pydb.flat_libcell_info = [("BUF", 0, 1, 0), ("BUF_ALT", 1, 1, 0)]
+    with pytest.raises(ValueError, match="non-buffer master"):
+        backend.buffer_actions([buffer_action("BUF", 0, "u/A")])
+    row, = backend.buffer_actions([buffer_action("BUF_ALT", 0, "u/A")])
+    assert (row["input_pin"], row["output_pin"]) == ("I", "Z")
+
+
+@pytest.mark.parametrize("pairs", [[], [None], [("A", "A")], [("A", "")], [("A",)]])
+def test_native_pin_eligibility_cannot_fall_back_to_a_unique_arc(live_backend, pairs):
+    live_backend.pydb.timing.buffer_master_pins = pairs
+    actions = [buffer_action("BUF", 0, "u/A")]
+    result = PlaceIOFunction.apply_buffer_actions(live_backend, actions, _action_digest(actions))
+    assert result["status"] == "rejected"
+    assert not live_backend.session.mock_calls
+
+
+@pytest.mark.parametrize("remove", [False, True])
+def test_partial_native_batch_requires_refresh_without_capability_promotion(live_backend, remove):
+    from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend
+
+    actions = [
+        {"action_kind": "buffer_remove", "instance_name": name}
+        if remove else buffer_action("BUF", 0, name + "/A")
+        for name in ("u0", "u1")
+    ]
+    backend = ECCBufferMutationBackend(SimpleNamespace(rawdb=live_backend), {"backend": "eccdb"})
+    result = backend.commit_buffers(SimpleNamespace(
+        actions=actions, action_digest=_action_digest(actions),
+        commit_enabled=True, refresh_mode="full_rebuild",
+    ))
+    assert result["status"] == "failed" and not result["ok"]
+    assert result["requested_action_count"] == 2
+    assert result["accepted_action_count"] == 1
+    assert result["removed_count"] == int(remove)
+    assert result["accepted_count"] == int(not remove)
+    assert result["native_db_mutated"] and result["topology_mutated"]
+    assert result["requires_refresh"] and result["refresh_required"]
+    assert not live_backend.backend_caps.supports_buffer_commit
+
+
 @pytest.mark.parametrize("remove", [False, True])
 @pytest.mark.parametrize("mutated", [False, True])
 def test_native_buffer_exception_reports_revision_change(live_backend, remove, mutated):
@@ -370,7 +438,9 @@ def test_skipped_insert_reports_no_committed_topology(live_backend):
     result = PlaceIOFunction.apply_buffer_actions(live_backend, actions, _action_digest(actions))
 
     live_backend.session.apply_buffer_actions.assert_called_once()
-    assert result["ok"] and result["status"] == "skipped"
+    assert not result["ok"] and result["status"] == "failed"
+    assert result["reason"] == "incomplete_buffer_commit"
+    assert result["requested_action_count"] == 1
     assert result["accepted_count"] == result["accepted_action_count"] == 0
     assert result["committed_buffer_instance_names"] == []
     assert "committed_downstream_net_names" not in result
@@ -394,7 +464,9 @@ def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
     result = PlaceIOFunction.apply_buffer_actions(raw, actions, _action_digest(actions))
     raw.session.remove_buffer_actions.assert_called_once_with(["u/buf"])
     raw.session.apply_buffer_actions.assert_not_called()
-    assert result["ok"] and result["status"] == ("accepted" if count else "skipped")
+    assert result["ok"] is bool(count)
+    assert result["status"] == ("accepted" if count else "failed")
+    assert result["requested_action_count"] == 1
     assert result["removed_count"] == count
     assert result["accepted_count"] == result["failed_count"] == result["rejected_count"] == 0
     assert result["accepted_action_count"] == count

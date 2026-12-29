@@ -38,9 +38,13 @@ def _sizing_write_complete(summary, expected):
 def _write_mutated(summary):
     """Account for native changes even when an exception reports zero accepts."""
     return bool(
-        commit_count(summary, "accepted_action_count", "accepted_count")
-        or parse_nonnegative_int(summary.get("removed_count"))
-        or commit_count(summary, "failed_action_count", "failed_count")
+        any(
+            parse_nonnegative_int(summary.get(key))
+            for key in (
+                "accepted_count", "accepted_action_count", "removed_count",
+                "failed_count", "failed_action_count",
+            )
+        )
         or summary.get("native_db_mutated")
         or summary.get("topology_mutated")
         or summary.get("requires_refresh")
@@ -66,6 +70,19 @@ def _write_failure(summary, expected, *, prior_changes=0):
         "requires_refresh": mutated,
         "refresh_required": mutated,
         "failed_count": max(failed, expected if write_mutated else 0, prior_changes),
+    }
+
+
+def _session_counts(requested, *, resized=0, inserted=0, removed=0):
+    """Session totals include every completed action, including base removals."""
+    accepted = resized + inserted + removed
+    return {
+        "requested_action_count": requested,
+        "accepted_count": accepted,
+        "accepted_action_count": accepted,
+        "removed_count": removed,
+        "inserted_count": inserted,
+        "resized_count": resized,
     }
 
 
@@ -215,7 +232,7 @@ class PlaceIOBufferSession:
             self._commit_summary = {
                 "status": "skipped",
                 "reason": "no_actions",
-                "accepted_count": 0,
+                **_session_counts(0),
                 "action_digest": digest,
             }
             return dict(self._commit_summary)
@@ -237,6 +254,10 @@ class PlaceIOBufferSession:
                 self.state = "commit_failed"
                 return {
                     **_write_failure(sizing_summary, len(resize_actions)),
+                    **_session_counts(
+                        len(actions),
+                        resized=parse_nonnegative_int(sizing_summary.get("accepted_count")) or 0,
+                    ),
                     "action_digest": digest,
                     "sizing": sizing_summary,
                 }
@@ -253,8 +274,15 @@ class PlaceIOBufferSession:
             )
             if not complete:
                 self.state = "commit_failed"
+                accepted = commit_count(summary, "accepted_action_count", "accepted_count") or 0
                 return {
                     **summary,
+                    **_session_counts(
+                        len(actions),
+                        resized=len(resize_actions),
+                        inserted=0 if base_removals else accepted,
+                        removed=parse_nonnegative_int(summary.get("removed_count")) or 0,
+                    ),
                     **_write_failure(
                         summary, len(buffer_actions), prior_changes=len(resize_actions)
                     ),
@@ -268,15 +296,14 @@ class PlaceIOBufferSession:
                 "failed_action_count": 0,
             }
 
-        # Session totals include resizes and removals, even if refresh fails.
         summary.update(
+            _session_counts(
+                len(actions),
+                resized=len(resize_actions),
+                inserted=0 if base_removals else len(buffer_actions),
+                removed=len(base_removals),
+            ),
             action_digest=digest,
-            requested_action_count=len(actions),
-            accepted_count=len(actions),
-            accepted_action_count=len(actions),
-            removed_count=len(base_removals),
-            inserted_count=0 if base_removals else len(buffer_actions),
-            resized_count=len(resize_actions),
         )
         # The native transaction has already completed. A failed graph
         # refresh must not allow this session to insert the same batch again.

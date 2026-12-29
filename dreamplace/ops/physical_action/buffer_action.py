@@ -87,13 +87,13 @@ def normalize_buffer_commit_summary(
     of coercing or defaulting them away.
     """
     normalized = dict(summary or {})
-    # ECCDB counts only insertions in accepted_count. Do not add removals
-    # twice when a higher layer checks an already normalized summary.
+    # Legacy ECC already counts removals in accepted_count. ECCDB reports
+    # zero there and records the accepted removals in removed_count.
     if removing and "accepted_action_count" not in normalized:
         inserted = parse_nonnegative_int(normalized.get("accepted_count", 0))
         removed = parse_nonnegative_int(normalized.get("removed_count"))
-        if inserted is not None and removed is not None:
-            normalized["accepted_action_count"] = inserted + removed
+        if inserted == 0 and removed is not None:
+            normalized["accepted_action_count"] = removed
     for canonical_key, legacy_key in _COUNT_KEY_PAIRS:
         if canonical_key in normalized:
             continue
@@ -125,9 +125,10 @@ def is_complete_buffer_commit(
     failed = commit_count(summary, "failed_action_count", "failed_count", default=0)
     if requested is None or accepted is None or rejected is None or failed is None:
         return False
-    if expected_count is not None:
-        if expected_count <= 0 or requested != expected_count or accepted != expected_count:
-            return False
+    if expected_count is not None and (
+        expected_count <= 0 or requested != expected_count or accepted != expected_count
+    ):
+        return False
     return requested > 0 and accepted == requested and rejected == 0 and failed == 0
 
 

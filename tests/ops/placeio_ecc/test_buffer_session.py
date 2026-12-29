@@ -585,6 +585,7 @@ def test_rejection_after_resize_preserves_dirty_session_counts():
     assert result["requires_refresh"] and result["refresh_required"]
     assert result["requested_action_count"] == 2
     assert result["accepted_count"] == result["accepted_action_count"] == 1
+    assert result["failed_count"] == result["failed_action_count"] == 1
     assert result["resized_count"] == 1
     assert result["removed_count"] == result["inserted_count"] == 0
     raw.session.apply_buffer_actions.assert_not_called()
@@ -686,7 +687,7 @@ def test_commit_propagates_native_write_failure(kind, failure):
     assert result["status"] == ("failed" if mutated else "rejected")
     assert result["native_db_mutated"] is result["topology_mutated"] is mutated
     assert result["requires_refresh"] is result["refresh_required"] is mutated
-    assert result["failed_count"] == int(mutated)
+    assert result["failed_count"] == result["failed_action_count"] == int(mutated)
     assert result["action_digest"] == digest
     if failure != "zero":
         assert result.get("sizing", result)["message"] == "native write failed"
@@ -712,6 +713,7 @@ def test_incomplete_removal_cannot_report_accepted(monkeypatch, summary):
     assert session.state == "commit_failed"
     mutated = bool(summary["removed_count"])
     assert result["status"] == ("failed" if mutated else "rejected")
+    assert result["failed_count"] == result["failed_action_count"] == (2 if mutated else 0)
     assert result["native_db_mutated"] is result["requires_refresh"] is mutated
 
 

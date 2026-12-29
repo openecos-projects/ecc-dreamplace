@@ -5,7 +5,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-
 from dreamplace.ops.buffer_insertion.buffer_library import (
     _positive_input_cap,
     resolve_buffer_libpin_indices,
@@ -29,8 +28,12 @@ from dreamplace.ops.rebuffer.repair_design import map_buffer_actions
 
 def test_parse_declared_buffer_pins_enforces_atomic_optional_pair():
     assert parse_declared_buffer_pins({}) is None
-    assert parse_declared_buffer_pins({"buffer_input_pin_name": None, "buffer_output_pin_name": None}) is None
-    assert parse_declared_buffer_pins({"buffer_input_pin_name": "A", "buffer_output_pin_name": "Y"}) == ("A", "Y")
+    assert parse_declared_buffer_pins(
+        {"buffer_input_pin_name": None, "buffer_output_pin_name": None}
+    ) is None
+    assert parse_declared_buffer_pins(
+        {"buffer_input_pin_name": "A", "buffer_output_pin_name": "Y"}
+    ) == ("A", "Y")
 
     for bad in (
         {"buffer_input_pin_name": "A"},
@@ -220,20 +223,59 @@ def test_apply_buffer_actions_normalizes_requested_count_and_checks_completeness
     )
     assert direct_b1["requested_action_count"] == 3
     assert is_complete_buffer_commit(direct_b1)
-    assert not is_complete_buffer_commit({"status": "accepted", "ok": True, "accepted_action_count": 3})
+    assert not is_complete_buffer_commit(
+        {"status": "accepted", "ok": True, "accepted_action_count": 3}
+    )
 
 
-def test_removal_counts_are_strict_and_idempotent():
-    raw = {"status": "accepted", "action_count": 2, "accepted_count": 0, "removed_count": 2}
+@pytest.mark.parametrize("accepted", [2, 0], ids=["legacy", "eccdb"])
+def test_removal_counts_are_strict_and_idempotent(accepted):
+    raw = {
+        "status": "accepted",
+        "action_count": 2,
+        "accepted_count": accepted,
+        "removed_count": 2,
+    }
     assert is_complete_buffer_commit(raw, expected_count=2, removing=True)
     assert not is_complete_buffer_commit(raw, expected_count=2)
     summary, complete = finalize_buffer_commit_summary(raw, expected_count=2, removing=True)
-    assert complete and summary["accepted_action_count"] == 2 and summary["accepted_count"] == 0
+    assert complete and summary["accepted_action_count"] == 2
+    assert summary["accepted_count"] == accepted
     again = finalize_buffer_commit_summary(summary, expected_count=2, removing=True)
     assert again == (summary, True)
     for bad in (1, 3, True, 2.0, "2", None):
         malformed = dict(summary, removed_count=bad)
         assert not is_complete_buffer_commit(malformed, expected_count=2, removing=True)
+
+
+def test_removal_rejects_conflicting_accepted_count():
+    summary, complete = finalize_buffer_commit_summary(
+        {"status": "accepted", "action_count": 2, "accepted_count": 1, "removed_count": 2},
+        expected_count=2,
+        removing=True,
+    )
+    assert not complete and summary["ok"] is False
+    assert summary["status"] == "failed"
+
+
+def test_empty_batch_does_not_infer_accepts_from_removals():
+    from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
+    from dreamplace.ops.placeio_common.physical_mutation import ECCBufferMutationBackend
+
+    raw_db = SimpleNamespace(
+        timing_enabled=True,
+        pydb=SimpleNamespace(apply_buffer_actions=lambda actions, digest: {"status": "skipped"}),
+    )
+    backend = ECCBufferMutationBackend(SimpleNamespace(rawdb=raw_db), {"backend": "eccdb"})
+    request = SimpleNamespace(
+        actions=[],
+        action_digest=_action_digest([]),
+        commit_enabled=True,
+        refresh_mode="full_rebuild",
+    )
+    summary = backend.commit_buffers(request)
+    assert summary["status"] == "skipped"
+    assert "accepted_action_count" not in summary
 
 
 @pytest.mark.parametrize("flag", ["native_db_mutated", "topology_mutated"])

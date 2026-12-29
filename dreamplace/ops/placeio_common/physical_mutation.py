@@ -19,7 +19,7 @@ def apply_native_buffer_actions(raw_db, actions, action_digest):
         summary,
         expected_count=len(actions),
         fill_missing_requested=True,
-        removing=all(a.get("action_kind") == "buffer_remove" for a in actions),
+        removing=bool(actions) and all(a.get("action_kind") == "buffer_remove" for a in actions),
     )
 
 
@@ -245,7 +245,8 @@ class ECCBufferMutationBackend:
             )
             or {},
             expected_count=len(request.actions),
-            removing=all(a.get("action_kind") == "buffer_remove" for a in request.actions),
+            removing=bool(request.actions)
+            and all(a.get("action_kind") == "buffer_remove" for a in request.actions),
         )
         summary.update(
             {

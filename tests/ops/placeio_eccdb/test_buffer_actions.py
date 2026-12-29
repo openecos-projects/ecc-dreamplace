@@ -477,6 +477,18 @@ def test_remove_buffers_by_name_and_preserve_summary(live_backend, count):
     assert raw.pydb.native_state_dirty == bool(count)
 
 
+@pytest.mark.parametrize("count", [None, "2", True])
+def test_remove_rejects_malformed_native_count(live_backend, count):
+    live_backend.session.remove_buffer_actions.return_value = count
+    actions = [{"action_kind": "buffer_remove", "instance_name": name} for name in ("b0", "b1")]
+    result = PlaceIOFunction.apply_buffer_actions(live_backend, actions, _action_digest(actions))
+    assert result["status"] == "failed" and result["ok"] is False
+    assert result["reason"] == "incomplete_buffer_commit"
+    assert result["removed_count"] is count
+    assert result["removed_buffer_instance_names"] == []
+    assert not live_backend.backend_caps.supports_buffer_commit
+
+
 @pytest.mark.parametrize("name", [None, 42, False, "", "  \t"])
 def test_remove_rejects_invalid_name_before_mutating_batch(live_backend, name):
     actions = [

@@ -354,6 +354,7 @@ class _SessionWrites:
 
     def apply_buffer_actions(self, actions, action_digest):
         from dreamplace.ops.buffer_insertion.buffering_lane import _action_digest
+        from dreamplace.ops.physical_action.buffer_action import parse_nonnegative_int
 
         revision_before = None
         try:
@@ -379,6 +380,7 @@ class _SessionWrites:
         except (KeyError, TypeError, ValueError, RuntimeError) as error:
             summary = self._native_write_error(revision_before, len(actions), error)
             return {**summary, "native_db_mutated": summary["topology_mutated"], "removed_count": 0}
+        removed_int = parse_nonnegative_int(removed)
         mutated = bool(accepted or removed)
         if mutated:
             self.backend._timing_carrier_dirty = True
@@ -392,7 +394,9 @@ class _SessionWrites:
             "native_db_mutated": mutated,
             "topology_mutated": mutated,
             "requires_refresh": mutated,
-            "removed_buffer_instance_names": instance_names if removed > 0 else [],
+            "removed_buffer_instance_names": (
+                instance_names if removed_int is not None and removed_int > 0 else []
+            ),
             "committed_buffer_instance_names": [],
         }
         if not (native and accepted):

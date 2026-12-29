@@ -62,6 +62,7 @@ def _write_failure(summary, expected, *, prior_changes=0):
     failed = commit_count(summary, "failed_action_count", "failed_count") or 0
     write_mutated = _write_mutated(summary)
     mutated = write_mutated or prior_changes > 0
+    failed_total = max(failed, expected if write_mutated else 0, prior_changes)
     return {
         "ok": False,
         "status": "failed" if mutated else "rejected",
@@ -69,7 +70,8 @@ def _write_failure(summary, expected, *, prior_changes=0):
         "topology_mutated": mutated,
         "requires_refresh": mutated,
         "refresh_required": mutated,
-        "failed_count": max(failed, expected if write_mutated else 0, prior_changes),
+        "failed_count": failed_total,
+        "failed_action_count": failed_total,
     }
 
 

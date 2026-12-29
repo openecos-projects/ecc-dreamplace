@@ -8,8 +8,8 @@ def write_native_def(placedb, filename):
     backend = _capabilities(placedb).get("backend")
     if backend == "openroad":
         return placedb.openroad_bridge.write_def(str(filename))
-    if backend == "ecc":
-        from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+    if backend in ("ecc", "eccdb"):
+        from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
 
         return PlaceIOFunction.write_def(placedb.rawdb, str(filename))
     raise RuntimeError(f"Native DEF export is unsupported for backend {backend!r}")
@@ -140,6 +140,21 @@ class OpenRoadBufferMutationBackend:
         )
 
 
+def buffer_refresh_mode(placedb, params=None):
+    """Resolve topology refresh before any sizing, placement or buffer write."""
+    from dreamplace.ops.placeio_ecc.place_io import ECCPlaceIOBackend
+    from dreamplace.ops.placeio_eccdb.place_io import EccdbPlaceIOBackend
+
+    raw_db = getattr(placedb, "rawdb", None)
+    backend = str(_capabilities(placedb).get("backend", "")).strip().lower()
+    engine = str(getattr(params, "place_io_engine", "")).strip().lower()
+    if isinstance(raw_db, EccdbPlaceIOBackend) or "eccdb" in (backend, engine):
+        return "full_rebuild"
+    if isinstance(raw_db, ECCPlaceIOBackend):
+        return "python_carrier"
+    return "full_rebuild" if "ecc" in (backend, engine) else "topo"
+
+
 class ECCBufferMutationBackend:
     def __init__(self, placedb, caps):
         self.placedb = placedb
@@ -147,6 +162,15 @@ class ECCBufferMutationBackend:
 
     def capabilities(self):
         return dict(self.caps)
+
+    def validate_buffer_refresh(self, request, params=None):
+        from dreamplace.ops.placeio_eccdb.refresh import validate_refresh_mode
+
+        if request.refresh_mode == "python_carrier" and buffer_refresh_mode(
+            self.placedb, params or getattr(self.placedb, "params", None)
+        ) == "python_carrier":
+            return
+        validate_refresh_mode(request.refresh_mode, topology_changed=True)
 
     def commit_buffers(self, request, *, output_dir=None):
         del output_dir
@@ -160,7 +184,7 @@ class ECCBufferMutationBackend:
             return {
                 "status": "disabled",
                 "reason": "commit_not_requested",
-                "backend": "ecc",
+                "backend": self.caps["backend"],
                 "backend_capabilities": dict(self.caps),
                 "commit_enabled": False,
                 "action_count": len(getattr(request, "actions", ()) or ()),
@@ -175,7 +199,7 @@ class ECCBufferMutationBackend:
             return {
                 "status": "skipped",
                 "reason": "no_projected_buffer_actions",
-                "backend": "ecc",
+                "backend": self.caps["backend"],
                 "backend_capabilities": dict(self.caps),
                 "commit_enabled": True,
                 "action_count": 0,
@@ -187,24 +211,25 @@ class ECCBufferMutationBackend:
                 "refresh_required": False,
             }
 
-        import dreamplace.ops.placeio_ecc.place_io as placeio_ecc
-
+        self.validate_buffer_refresh(request)
+        import dreamplace.ops.placeio_eccdb.place_io as placeio_eccdb
         from dreamplace.ops.physical_action.buffer_action import (
             finalize_buffer_commit_summary,
         )
 
         summary, complete = finalize_buffer_commit_summary(
-            placeio_ecc.PlaceIOFunction.apply_buffer_actions(
+            placeio_eccdb.PlaceIOFunction.apply_buffer_actions(
                 self.placedb.rawdb,
                 request.actions,
                 request.action_digest,
             )
             or {},
             expected_count=len(request.actions),
+            removing=all(a.get("action_kind") == "buffer_remove" for a in request.actions),
         )
         summary.update(
             {
-                "backend": "ecc",
+                "backend": self.caps["backend"],
                 "backend_capabilities": dict(self.caps),
             }
         )
@@ -213,7 +238,7 @@ class ECCBufferMutationBackend:
                 {
                     "status": "accepted",
                     "refresh_required": True,
-                    "refresh_mode": "full_rebuild",
+                    "refresh_mode": request.refresh_mode,
                     "rebuild_mode": "full_rebuild",
                     "continuation_policy": "rebuild_placer_outer_loop",
                 }
@@ -221,8 +246,8 @@ class ECCBufferMutationBackend:
             if request.committed_def_path:
                 write_native_def(self.placedb, request.committed_def_path)
             if getattr(request, "committed_verilog_path", None):
-                self.placedb.rawdb.module.verilog_save(request.committed_verilog_path)
-            self.placedb.backend_caps = placeio_ecc.PlaceIOFunction.backend_caps(
+                self.placedb.rawdb.verilog_save(request.committed_verilog_path)
+            self.placedb.backend_caps = placeio_eccdb.PlaceIOFunction.backend_caps(
                 self.placedb.rawdb
             )
             summary["backend_capabilities"] = dict(self.placedb.backend_caps)
@@ -268,6 +293,6 @@ def physical_mutation_backend_for(placedb):
     caps = _capabilities(placedb)
     if str(caps.get("backend") or "").lower() == "openroad":
         return OpenRoadBufferMutationBackend(placedb, caps)
-    if str(caps.get("backend") or "").lower() == "ecc":
+    if str(caps.get("backend") or "").lower() in ("ecc", "eccdb"):
         return ECCBufferMutationBackend(placedb, caps)
     return UnsupportedBufferMutationBackend(placedb, caps)

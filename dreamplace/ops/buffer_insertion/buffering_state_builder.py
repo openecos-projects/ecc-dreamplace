@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 import logging
 import os
 import time
+from types import FunctionType, MethodType
 
 import torch
 
@@ -99,6 +100,8 @@ def _metadata(data_collections, params):
     for owner in (data_collections, params):
         for name in ("buffering_metadata", "metadata", "pydb"):
             value = getattr(owner, name, None)
+            if isinstance(value, (FunctionType, MethodType)):
+                value = value()
             if value is not None:
                 return value
     return None
@@ -106,7 +109,7 @@ def _metadata(data_collections, params):
 
 def _pydb(data_collections, params):
     for owner in (data_collections, params):
-        value = getattr(owner, "pydb", None)
+        value = _metadata(owner, None)
         if value is not None:
             return value
         value = getattr(owner, "rawdb", None)

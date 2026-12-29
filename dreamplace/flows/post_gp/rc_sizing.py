@@ -17,6 +17,7 @@ import numpy as np
 import torch
 
 from dreamplace.ops.buffer_insertion.net_eligibility import bidirectional_port_nets, clock_net_ids
+from dreamplace.ops.gpugr.eccdb_def_names import route_names
 from dreamplace.ops.gpugr.xplace_backend import XplaceGPUGR
 from dreamplace.ops.gr_parasitics.gr_parasitics import GRParasiticsOp
 from dreamplace.ops.gr_parasitics.rc_parameters import RCParameters
@@ -196,6 +197,13 @@ def prepare_gr_sizing(params, placedb):
     # represents both timing roles, regardless of the first exported arc.
     bidirectional = bidirectional_port_nets(placedb)
     mapping.eligible_nets[list(bidirectional)] = False
+    route_mapping = mapping
+    if str(getattr(params, "place_io_engine", "")).strip().lower() in ("ecc", "eccdb"):
+        route_mapping = replace(
+            mapping,
+            pin_names=route_names(mapping.pin_names, pack["pin_names"]),
+            net_names=route_names(mapping.net_names, pack["net_names"]),
+        )
     identity = RouteIdentity(
         _file_hash(params.def_input),
         compute_placedb_geometry_sha256(placedb),
@@ -205,7 +213,7 @@ def prepare_gr_sizing(params, placedb):
     # Native prepare validates routing, estimates local access and records the
     # electrical loop reduction. Missing connectivity/RC still fails.
     try:
-        op = GRParasiticsOp.prepare(pack, rc, mapping, identity, dtype=getattr(torch, params.dtype))
+        op = GRParasiticsOp.prepare(pack, rc, route_mapping, identity, dtype=getattr(torch, params.dtype))
     except RuntimeError as exc:
         np.savez(
             result_dir / "unsupported-route.npz",

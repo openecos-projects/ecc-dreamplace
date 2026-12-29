@@ -76,13 +76,22 @@ def commit_count(
     return default
 
 
-def normalize_buffer_commit_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
+def normalize_buffer_commit_summary(
+    summary: Mapping[str, Any], *, removing: bool = False
+) -> dict[str, Any]:
     """Normalize native buffer transaction counts into canonical *_action_count fields.
 
     Preserves malformed values so downstream completeness checks reject them instead
     of coercing or defaulting them away.
     """
     normalized = dict(summary or {})
+    # ECCDB counts only insertions in accepted_count. Do not add removals
+    # twice when a higher layer checks an already normalized summary.
+    if removing and "accepted_action_count" not in normalized:
+        inserted = parse_nonnegative_int(normalized.get("accepted_count", 0))
+        removed = parse_nonnegative_int(normalized.get("removed_count"))
+        if inserted is not None and removed is not None:
+            normalized["accepted_action_count"] = inserted + removed
     for canonical_key, legacy_key in _COUNT_KEY_PAIRS:
         if canonical_key in normalized:
             continue
@@ -95,6 +104,7 @@ def is_complete_buffer_commit(
     summary: Mapping[str, Any],
     *,
     expected_count: int | None = None,
+    removing: bool = False,
 ) -> bool:
     """Return True iff a non-empty atomic buffer commit succeeded completely."""
     status = str(summary.get("status") or "")
@@ -103,6 +113,10 @@ def is_complete_buffer_commit(
     if summary.get("ok") is False:
         return False
     requested = commit_count(summary, "requested_action_count", "action_count")
+    if removing:
+        if parse_nonnegative_int(summary.get("removed_count")) != requested:
+            return False
+        summary = normalize_buffer_commit_summary(summary, removing=True)
     accepted = commit_count(summary, "accepted_action_count", "accepted_count")
     rejected = commit_count(summary, "rejected_action_count", "rejected_count", default=0)
     failed = commit_count(summary, "failed_action_count", "failed_count", default=0)
@@ -119,6 +133,7 @@ def finalize_buffer_commit_summary(
     *,
     expected_count: int | None = None,
     fill_missing_requested: bool = False,
+    removing: bool = False,
 ) -> tuple[dict[str, Any], bool]:
     """Normalize and enforce completeness for a buffer commit summary.
 
@@ -126,7 +141,7 @@ def finalize_buffer_commit_summary(
     ``PlaceIOFunction.apply_buffer_actions`` boundary), an omitted requested count
     is populated from ``expected_count`` only when both aliases are absent.
     """
-    normalized = normalize_buffer_commit_summary(summary)
+    normalized = normalize_buffer_commit_summary(summary, removing=removing)
     if (
         fill_missing_requested
         and expected_count is not None
@@ -134,7 +149,9 @@ def finalize_buffer_commit_summary(
         and "action_count" not in normalized
     ):
         normalized["requested_action_count"] = expected_count
-    complete = is_complete_buffer_commit(normalized, expected_count=expected_count)
+    complete = is_complete_buffer_commit(
+        normalized, expected_count=expected_count, removing=removing
+    )
     if not complete and (expected_count is None or expected_count > 0):
         status = str(normalized.get("status") or "")
         if status in {"accepted", "ok"} or (
@@ -143,6 +160,10 @@ def finalize_buffer_commit_summary(
             normalized["status"] = "failed"
             normalized["reason"] = normalized.get("reason") or "incomplete_buffer_commit"
         normalized["ok"] = False
-        normalized["refresh_required"] = False
-        normalized["requires_refresh"] = False
+    dirty = bool(
+        normalized.get("native_db_mutated") or normalized.get("topology_mutated")
+        or normalized.get("requires_refresh") or normalized.get("refresh_required")
+    )
+    if dirty or not complete:
+        normalized["refresh_required"] = normalized["requires_refresh"] = dirty
     return normalized, complete

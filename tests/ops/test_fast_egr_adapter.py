@@ -24,9 +24,10 @@ from dreamplace.ops.routability.route_map_utils import (
 from dreamplace.placer_cli import _load_params_json
 
 
-def test_gp_defaults_and_opt_out(tmp_path):
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_gp_defaults_and_opt_out(tmp_path, engine):
     config = dict(
-        place_io_engine="ecc",
+        place_io_engine=engine,
         flow_kind="placement",
         timing_opt_enabled=1,
         global_place_flag=1,
@@ -39,7 +40,7 @@ def test_gp_defaults_and_opt_out(tmp_path):
     cli = _load_params_json(path)
     apply_flow_defaults(cli)
     for p in (cli, SimpleNamespace(**resolve_flow_config(config))):
-        assert p.fast_egr_l_shape_flag and not p.l_shape_use_ggr_topology
+        assert p.fast_egr_l_shape_flag == p.fast_egr_area_adjust_flag == 1
         assert RoutabilityController.resolve_route_map_source(p) == "fast_egr"
         assert (
             p.cell_padding_max_utilization,
@@ -242,7 +243,15 @@ def test_occupancy_clamps_fixed_usage_only():
     assert torch.all(rho["occupancy_tracks"] == 1.25)
 
 
-def test_live_fast_egr(placement):
+def test_missing_session_never_reimports_the_extension(monkeypatch):
+    monkeypatch.setitem(adapter.sys.modules, "ecc_tools_bin.ecc_py", SimpleNamespace())
+    monkeypatch.delitem(adapter.sys.modules, "ecc_py", raising=False)
+    with pytest.raises(ImportError, match="FastEgrSession"):
+        adapter._load_ecc_py()
+    assert "ecc_py" not in adapter.sys.modules
+
+
+def _load_legacy_design():
     try:
         ecc_py = adapter._load_ecc_py()
     except ImportError:
@@ -257,7 +266,54 @@ def test_live_fast_egr(placement):
     assert ecc_py.lef_init([data / "cell.lef"])
     assert ecc_py.def_init(data / "design.def.in")
 
+
+def _load_eccdb_design(tmp_path, params):
+    from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction
+
+    native = getattr(pytest.importorskip("ecc_tools_bin.ecc_py"), "eccdb", None)
+    if native is None:
+        pytest.skip("Installed ECC native module has no eccdb bindings")
+    tech = tmp_path / "routing.lef"
+    tech.write_text(
+        """VERSION 5.8 ;
+UNITS
+  DATABASE MICRONS 1000 ;
+END UNITS
+LAYER M1
+  TYPE ROUTING ;
+  DIRECTION HORIZONTAL ;
+  PITCH 0.2 ;
+  WIDTH 0.1 ;
+  SPACING 0.1 ;
+END M1
+LAYER M2
+  TYPE ROUTING ;
+  DIRECTION VERTICAL ;
+  PITCH 0.2 ;
+  WIDTH 0.1 ;
+  SPACING 0.1 ;
+END M2
+END LIBRARY
+""", encoding="utf-8")
+    design = tmp_path / "supply.def"
+    design.write_text(
+        """VERSION 5.8 ;
+DESIGN supply ;
+UNITS DISTANCE MICRONS 1000 ;
+DIEAREA ( 0 0 ) ( 30000 30000 ) ;
+END DESIGN
+""", encoding="utf-8")
+    return PlaceIOFunction.read(params, native.Database.open_lef_def([str(tech)], str(design)))
+
+
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_live_fast_egr(placement, tmp_path, engine):
     params, db, pos, topo = placement
+    params.place_io_engine = engine
+    if engine == "eccdb":
+        db.rawdb = _load_eccdb_design(tmp_path, params)
+    else:
+        _load_legacy_design()
     params.soft_l_assignment = 1
     db.xh = db.yh = 15000
     topo.newx = torch.tensor([1000.0, 2000.0, 5000.0, 12000.0])
@@ -276,3 +332,23 @@ def test_live_fast_egr(placement):
     maps = prepare_modularity_maps_from_fast_egr(db, op, pos)
     assert maps["solver_demand_map"].shape == utilization.shape
     assert torch.isfinite(maps["solver_demand_map"]).all()
+
+
+@pytest.mark.parametrize("engine", ["ecc", "eccdb"])
+def test_eccdb_session_uses_owner_and_invalidates_on_topology_change(placement, monkeypatch, engine):
+    params, db, _, _ = placement
+    params.place_io_engine = engine
+    factory = Mock(side_effect=[object(), object(), object()])
+    db.rawdb = SimpleNamespace(create_fast_egr_session=factory)
+    monkeypatch.setattr(adapter, "_load_ecc_py", lambda: pytest.fail("unexpected legacy binding"))
+    session = adapter.get_or_create_fast_egr_session(params, db, 4, 5)
+    assert adapter.get_or_create_fast_egr_session(params, db, 4, 5) is session
+    options, = factory.call_args.args
+    assert (options["nx"], options["ny"]) == (4, 5)
+    assert "build_netlist_from_idb" not in options
+    db.topology_generation = 1
+    refreshed = adapter.get_or_create_fast_egr_session(params, db, 4, 5)
+    assert refreshed is not session
+    db.rawdb = SimpleNamespace(create_fast_egr_session=factory)
+    assert adapter.get_or_create_fast_egr_session(params, db, 4, 5) is not refreshed
+    assert factory.call_count == 3

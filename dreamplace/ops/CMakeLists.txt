@@ -1,6 +1,5 @@
 add_subdirectory(utility)
 add_subdirectory(placeio_common)
-add_subdirectory(placeio_ecc)
 add_subdirectory(placeio_ieda)
 if(DREAMPLACE_USE_EXTERNAL_OPENROAD)
   add_subdirectory(placeio_openroad)
@@ -74,7 +73,7 @@ install(
     FILES ${MACRO_REFINEMENT_INSTALL_SRCS} DESTINATION dreamplace/ops/macro_refinement
     )
 
-foreach(PURE_PY_OP buffer_insertion discrete_gradient_topk gate_projection physical_action m2_legalize)
+foreach(PURE_PY_OP buffer_insertion discrete_gradient_topk gate_projection physical_action m2_legalize placeio_ecc placeio_eccdb)
     install(
         DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/${PURE_PY_OP}
         DESTINATION dreamplace/ops

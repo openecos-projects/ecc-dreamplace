@@ -1,10 +1,72 @@
 """Commit boundary for a shadow buffer overlay in the ECC placement backend."""
 
+from dreamplace.ops.physical_action.buffer_action import (
+    commit_count,
+    finalize_buffer_commit_summary,
+    parse_nonnegative_int,
+)
+
 from .buffer_overlay import BufferOverlay, action_digest
 from .place_io import PlaceIOFunction
 
 ARTIFACT = "placeio_ecc_buffer_session"
 ARTIFACT_VERSION = 1
+
+
+def _buffer_write_complete(summary, expected, *, removing):
+    # ECCDB counts removals separately. Legacy inserts may omit "ok".
+    count_key = "removed_count" if removing else "accepted_count"
+    return (
+        summary.get("status") in {"accepted", "ok"}
+        and summary.get("ok") is not False
+        and int(summary.get(count_key, 0) or 0) == expected
+        and not int(summary.get("failed_count", 0) or 0)
+        and not int(summary.get("rejected_count", 0) or 0)
+    )
+
+
+def _sizing_write_complete(summary, expected):
+    return (
+        bool(summary.get("ok"))
+        and int(summary.get("accepted_count", 0) or 0) == expected
+        and not int(summary.get("failed_count", 0) or 0)
+        and not int(summary.get("rejected_count", 0) or 0)
+        and summary.get("status") not in {"failed", "rejected"}
+    )
+
+
+def _write_mutated(summary):
+    """Account for native changes even when an exception reports zero accepts."""
+    return bool(
+        commit_count(summary, "accepted_action_count", "accepted_count")
+        or parse_nonnegative_int(summary.get("removed_count"))
+        or commit_count(summary, "failed_action_count", "failed_count")
+        or summary.get("native_db_mutated")
+        or summary.get("topology_mutated")
+        or summary.get("requires_refresh")
+        or summary.get("refresh_required")
+        # A zero-write response downgraded by the completeness check is
+        # still safe to undo. A native failure may have changed the DB.
+        or (
+            summary.get("status") == "failed"
+            and summary.get("reason") != "incomplete_buffer_commit"
+        )
+    )
+
+
+def _write_failure(summary, expected, *, prior_changes=0):
+    failed = commit_count(summary, "failed_action_count", "failed_count") or 0
+    write_mutated = _write_mutated(summary)
+    mutated = write_mutated or prior_changes > 0
+    return {
+        "ok": False,
+        "status": "failed" if mutated else "rejected",
+        "native_db_mutated": mutated,
+        "topology_mutated": mutated,
+        "requires_refresh": mutated,
+        "refresh_required": mutated,
+        "failed_count": max(failed, expected if write_mutated else 0, prior_changes),
+    }
 
 
 class PlaceIOBufferSession:
@@ -171,22 +233,14 @@ class PlaceIOBufferSession:
             sizing_summary = dict(
                 PlaceIOFunction.apply_sparse_sizing(self.raw_db, resize_actions) or {}
             )
-            if not bool(sizing_summary.get("ok")) or int(
-                sizing_summary.get("accepted_count", 0) or 0
-            ) != len(resize_actions):
+            if not _sizing_write_complete(sizing_summary, len(resize_actions)):
                 self.state = "commit_failed"
                 return {
-                    "status": "rejected",
+                    **_write_failure(sizing_summary, len(resize_actions)),
                     "action_digest": digest,
-                    "native_db_mutated": int(sizing_summary.get("accepted_count", 0) or 0) > 0,
                     "sizing": sizing_summary,
                 }
         if buffer_actions:
-            from dreamplace.ops.physical_action.buffer_action import (
-                commit_count,
-                finalize_buffer_commit_summary,
-            )
-
             summary, complete = finalize_buffer_commit_summary(
                 PlaceIOFunction.apply_buffer_actions(
                     self.raw_db,
@@ -195,42 +249,35 @@ class PlaceIOBufferSession:
                 )
                 or {},
                 expected_count=len(buffer_actions),
+                removing=bool(base_removals),
             )
-            buffer_accepted = commit_count(
-                summary, "accepted_action_count", "accepted_count", default=0
-            )
-            if not complete or buffer_accepted is None:
+            if not complete:
                 self.state = "commit_failed"
-                native_db_mutated = (
-                    bool(resize_actions)
-                    or (buffer_accepted is not None and buffer_accepted > 0)
-                    or bool(summary.get("native_db_mutated"))
-                    or bool(summary.get("topology_mutated"))
-                )
-                summary.update(
-                    {
-                        "status": "rejected" if summary.get("status") == "rejected" else "failed",
-                        "ok": False,
-                        "action_digest": digest,
-                        "native_db_mutated": native_db_mutated,
-                        "refresh_required": False,
-                        "requires_refresh": False,
-                    }
-                )
-                return summary
-            accepted = buffer_accepted + len(resize_actions)
+                return {
+                    **summary,
+                    **_write_failure(
+                        summary, len(buffer_actions), prior_changes=len(resize_actions)
+                    ),
+                    "action_digest": digest,
+                }
         else:
             summary = {
                 "status": "accepted",
                 "ok": True,
-                "accepted_count": len(resize_actions),
-                "requested_action_count": len(resize_actions),
-                "accepted_action_count": len(resize_actions),
                 "rejected_action_count": 0,
                 "failed_action_count": 0,
             }
-            accepted = len(resize_actions)
 
+        # Session totals include resizes and removals, even if refresh fails.
+        summary.update(
+            action_digest=digest,
+            requested_action_count=len(actions),
+            accepted_count=len(actions),
+            accepted_action_count=len(actions),
+            removed_count=len(base_removals),
+            inserted_count=0 if base_removals else len(buffer_actions),
+            resized_count=len(resize_actions),
+        )
         # The native transaction has already completed. A failed graph
         # refresh must not allow this session to insert the same batch again.
         self.state = "committed"
@@ -239,28 +286,21 @@ class PlaceIOBufferSession:
         except (RuntimeError, ValueError, LookupError, TypeError, AttributeError) as error:
             summary.update(
                 status="refresh_failed",
-                action_digest=digest,
+                ok=False,
                 native_db_mutated=True,
+                topology_mutated=True,
+                requires_refresh=True,
+                refresh_required=True,
                 refresh={"status": "failed", "message": str(error)},
             )
             self._commit_summary = summary
             return dict(summary)
         self.base_pydb = new_pydb
-        inserted_count = (
-            0
-            if base_removals
-            else sum(1 for action in buffer_actions if action.get("action_kind") == "buffer_insert")
-        )
         summary.update(
             {
                 "status": "committed",
-                "action_digest": digest,
-                "requested_action_count": len(actions),
-                "accepted_count": accepted,
-                "accepted_action_count": accepted,
-                "removed_count": len(base_removals),
-                "inserted_count": inserted_count,
-                "resized_count": len(resize_actions),
+                "requires_refresh": False,
+                "refresh_required": False,
                 "refresh_generation": int(getattr(self.raw_db, "refresh_generation", 0) or 0),
                 "refresh": dict(refresh_summary or {}),
                 "pydb_replaced": self.raw_db.pydb is new_pydb,

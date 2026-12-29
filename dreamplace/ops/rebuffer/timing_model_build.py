@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from .timing_model_payload import _list, _pad_luts, _pin_pair_arc_mapping
+from .timing_model_payload import _pad_luts, _pin_pair_arc_mapping
 
 
 _LUT_PREFIXES = ("r_delay", "f_delay", "r_trans", "f_trans", "r_check", "f_check")
@@ -19,7 +19,7 @@ _LUT_FIELDS = ("values", "trans_table", "cap_table", "dim")
 # carrier of a design reads these arrays from the same metadata PyPlaceDB,
 # so one padding serves all rebuilt timing models; the cached sources keep
 # the ids from being reused while the entry is alive.
-_ARCS_INFO_CACHE = {}
+_ARCS_INFO_CACHE: dict[tuple[int, ...], tuple[tuple[object, ...], object]] = {}
 
 
 def _arcs_info(pydb, arcs_info_type, luts_info_type):
@@ -34,7 +34,7 @@ def _arcs_info(pydb, arcs_info_type, luts_info_type):
         return cached[1]
     infos = {}
     for index, prefix in enumerate(_LUT_PREFIXES):
-        values, trans, cap, dims = _pad_luts(*(_list(item) for item in sources[4 * index : 4 * index + 4]))
+        values, trans, cap, dims = _pad_luts(*sources[4 * index : 4 * index + 4])
         infos[f"{prefix}_luts"] = luts_info_type(values, trans, cap, dims)
     arcs_info = arcs_info_type(**infos)
     _ARCS_INFO_CACHE.clear()

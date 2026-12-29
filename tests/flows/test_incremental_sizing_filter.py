@@ -16,7 +16,7 @@ from gr_sizing_fixture import liberty_paths, make_fixture
 
 from chipcompiler.data import PDK, EccData, EccStep, OriginDesign, StepEnum, Workspace
 from chipcompiler.data.workspace.timing_constraints import generate_timing_scripts
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from chipcompiler.tools.ecc_dreamplace.module import DreamplaceModule, DreamplaceRunMode
 
 
@@ -229,7 +229,7 @@ def test_native_diff_sizing_incremental_commit_matches_placeobj_loss(tmp_path, t
     )
     run_params = wrapper._build_params(Params, mode=DreamplaceRunMode.DIFF_SIZING)
 
-    module = ECCToolsModule()
+    module = EccDbModule()
     module.init_config(
         str(fixture / "db.json"), tmp_path / "native", tmp_path / "feature"
     )
@@ -450,7 +450,7 @@ out O
     assert run_params.design_inputs["spef"] == str(spef_gz)
     assert run_params.design_inputs["timing_mode"] == "complete"
 
-    module = ECCToolsModule()
+    module = EccDbModule()
     module.init_config(str(fixture / "db.json"), tmp_path / "native", tmp_path / "feature")
     module.init_techlef(str(fixture / "fixture.lef"))
     assert module.read_def(str(fixture / "fixture.def"))

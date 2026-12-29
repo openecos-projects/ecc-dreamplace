@@ -509,6 +509,39 @@ def test_placement_engine_fails_stale_request_without_retrying_executor():
     assert inner.recorded[0]["commit"]["reason"] == "backend_failure"
 
 
+@pytest.mark.parametrize(
+    ("backend", "dirty", "expected"),
+    [
+        ("eccdb", True, True),
+        ("ecc", True, True),
+        ("eccdb", False, False),
+        ("openroad", True, False),
+    ],
+)
+def test_failed_eccdb_write_reports_dirty_topology_without_continuing(
+    backend, dirty, expected
+):
+    engine, lane, _, _ = _pending_commit_engine(
+        {
+            "backend": backend,
+            "status": "failed",
+            "topology_mutated": dirty,
+            "refresh_required": dirty,
+        }
+    )
+
+    result = engine._execute_pending_joint_buffer_commit(
+        engine._post_commit_control_result()
+    )
+
+    assert len(lane.calls) == 1
+    assert result["status"] == "failed"
+    assert result["topology_mutated"] is expected
+    assert result["refresh_required"] is expected
+    assert result["continuation_policy"] == "terminate_outer_flow"
+    assert engine._continue_after_joint_buffer_commit(result) is None
+
+
 def test_placement_engine_skips_when_inner_window_has_no_request():
     engine, lane, _, _ = _pending_commit_engine({"status": "accepted"})
     engine.placer.last_buffer_commit_request = None

@@ -95,4 +95,8 @@ runs:
           "$repo_root/tests/ops/replay_capture_unittest.py" \
           "$repo_root/tests/ops/placeio_ecc/test_replay_transactions.py" \
           "$repo_root/tests/ops/placeio_ecc/test_repair_design_commit.py" \
-          "$repo_root/tests/ops/placeio_ecc/test_refresh_fallback.py"
+          "$repo_root/tests/ops/placeio_ecc/test_refresh_fallback.py" \
+          "$repo_root/tests/ops/placeio_ecc/test_buffer_session.py" \
+          "$repo_root/tests/ops/placeio_ecc/test_commit_verify.py" \
+          "$repo_root/tests/ops/placeio_eccdb/test_buffer_actions.py" \
+          "$repo_root/tests/ops/placeio_eccdb/test_sizing.py"

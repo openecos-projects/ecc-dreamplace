@@ -11,7 +11,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from chipcompiler.tools.ecc.module import ECCToolsModule
+from chipcompiler.tools.ecc.eccdb_module import EccDbModule
 from dreamplace.Placer import PlacementEngine
 from dreamplace.placer_cli import _load_params_json
 from dreamplace.ops.buffer_insertion.buffering_lane import BufferCommitRequest, _action_digest
@@ -132,7 +132,7 @@ def make_engine(args, overrides=None):
     params.fromJson(overrides or {})
     module = None
     if args.backend == "ecc":
-        module = ECCToolsModule()
+        module = EccDbModule()
         module.init_config(
             manifest["config"]["db_ecc"], args.output / "native", args.output / "feature"
         )

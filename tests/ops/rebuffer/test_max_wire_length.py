@@ -231,3 +231,20 @@ def test_repair_design_preserves_zero_default_and_supports_opt_in_auto_max_wire_
     assert native_invalid["unsupported_reasons"] == [
         "invalid_repair_design_max_wire_length"
     ]
+
+
+@pytest.mark.parametrize("length, expected", [(0.0, False), (700.0, True), ("auto", True)])
+def test_repair_inputs_use_effective_tree_mode(length, expected):
+    pydb = _base()
+    model = RebufferTimingModel(pydb, use_pin_offset=False)
+    modes = []
+
+    def prepare(design, timing, *, repair_net_tree):
+        modes.append(repair_net_tree)
+        return design, timing
+
+    pydb.repair_design_inputs = prepare
+    repair_design.plan_repair_design_from_pydb(
+        pydb, model, config={"repair_net_tree": False, "max_wire_length": length}
+    )
+    assert modes == [expected]

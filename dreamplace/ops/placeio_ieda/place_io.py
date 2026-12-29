@@ -116,7 +116,7 @@ class PlaceIOFunction:
         ieda_io = PlaceIOFunction.make_io(workspace)
         if hasattr(ieda_io, "read_def"):
             ieda_io.read_def(_def_input_from_params(params))
-        dm_inst = ieda_io.get_dmInst_ptr()
+        dm_inst = ieda_io.ieda.get_dmInst()
         vt_config = getattr(params, "ieda_vt_config", DEFAULT_VT_CONFIG)
         process_node = _read_process_node_from_workspace(workspace)
         # with_sta enables iEDA pydb timing export, but backend_caps still mark

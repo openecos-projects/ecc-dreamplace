@@ -1,3 +1,4 @@
+from contextlib import suppress
 from dataclasses import asdict, dataclass, field, replace
 
 from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
@@ -38,6 +39,74 @@ def _module_from_data_manager(data_manager):
     return module
 
 
+def _original_masters(pydb, resizes):
+    """Save a complete undo set or leave validation to sparse sizing."""
+    masters = getattr(pydb, "node_master_names", None)
+    result = {}
+    for resize in resizes:
+        try:
+            node = int(resize["node_id"])
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return {}
+        if masters is not None and 0 <= node < len(masters) and masters[node]:
+            result[node] = str(masters[node])
+            continue
+
+        families = getattr(pydb, "inst_main_id", None)
+        starts = getattr(pydb, "main_id_2_cell_id_start", None)
+        offsets = getattr(pydb, "inst_libcell_offset", None)
+        names = getattr(pydb, "flat_libcell_names", None)
+        if families is None or starts is None or offsets is None or names is None:
+            return {}
+        if not 0 <= node < len(families) or node >= len(offsets):
+            return {}
+        family = int(families[node])
+        if not 0 <= family < len(starts) - 1:
+            return {}
+        cell_idx = int(starts[family]) + int(offsets[node])
+        if not 0 <= cell_idx < len(names):
+            return {}
+        result[node] = str(names[cell_idx])
+    return result
+
+
+def _revert_repair_sizing(raw_db, originals, was_dirty):
+    from .buffer_session import _sizing_write_complete
+
+    # The carrier still describes the original cells. Sparse sizing would
+    # filter out these targets as unchanged, so write the masters directly.
+    try:
+        summary = dict(raw_db.pydb.apply_sizing(list(originals), list(originals.values())) or {})
+    except Exception as error:
+        return {"status": "failed", "message": str(error)}
+    if not _sizing_write_complete(summary, len(originals)):
+        return {"status": "failed", "sizing": summary}
+    if hasattr(raw_db, "_timing_carrier_dirty"):
+        raw_db._timing_carrier_dirty = was_dirty
+    return {"status": "reverted", "sizing": summary}
+
+
+def _repair_rejection(raw_db, status, sizing, buffer, *, mutated, refresh, revert=None):
+    refresh_summary = {"status": "skipped"}
+    if mutated and refresh:
+        from .timing_carrier import refresh_python_timing_carrier
+
+        try:
+            raw_db.pydb, refresh_summary = refresh_python_timing_carrier(raw_db)
+        except Exception as error:
+            refresh_summary = {"status": "failed", "message": str(error)}
+    return {
+        "status": status,
+        "sizing": dict(sizing),
+        "buffer": buffer,
+        "refresh": refresh_summary,
+        "native_db_mutated": mutated,
+        "topology_mutated": mutated,
+        "requires_refresh": mutated and refresh_summary.get("status") != "ok",
+        **({"revert": revert} if revert is not None else {}),
+    }
+
+
 class PlaceIOFunction:
     @staticmethod
     def _promote(raw_db, **changes):
@@ -55,10 +124,8 @@ class PlaceIOFunction:
         """
         destroy = getattr(raw_db.module, "destroy_place_timing", None)
         if callable(destroy):
-            try:
+            with suppress(Exception):
                 destroy()
-            except Exception:
-                pass
         raw_db.timing_enabled = False
         raw_db.pydb = None
         raw_db.sparse_timing_view = None
@@ -345,6 +412,7 @@ class PlaceIOFunction:
             raw_summary,
             expected_count=len(action_list),
             fill_missing_requested=True,
+            removing=all(a.get("action_kind") == "buffer_remove" for a in action_list),
         )
         if complete:
             PlaceIOFunction._promote(raw_db, supports_buffer_commit=True)
@@ -362,6 +430,11 @@ class PlaceIOFunction:
 
         if not raw_db.timing_enabled:
             raise RuntimeError("ECC backend does not support repair_design commit")
+        from .buffer_session import (
+            _sizing_write_complete,
+            _write_mutated,
+            action_digest,
+        )
         from .repair_profile import measure_phase
         from .timing_carrier import require_carrier_schema
 
@@ -369,14 +442,16 @@ class PlaceIOFunction:
         pydb = raw_db.pydb
         resizes = list(plan.get("resizes", ()) or ())
         actions = list(plan.get("actions", ()) or ())
+        # Validate serialization before a mixed plan can change any masters.
+        digest = action_digest(actions) if actions else None
+        originals = _original_masters(pydb, resizes) if actions and resizes else {}
+        was_dirty = getattr(raw_db, "_timing_carrier_dirty", False)
         sizing_summary = {"ok": True, "accepted_count": 0, "requested_count": 0}
         if resizes:
             with measure_phase(profile, "native_sizing_commit_ms"):
                 if PlaceIOFunction.apply_sizing is _DEFAULT_APPLY_SIZING:
                     sizing_summary = PlaceIOFunction.apply_sparse_sizing(
-                        raw_db,
-                        resizes,
-                        pydb.flat_libcell_names,
+                        raw_db, resizes, getattr(pydb, "flat_libcell_names", None),
                     )
                 else:
                     cell_ids = []
@@ -398,15 +473,11 @@ class PlaceIOFunction:
                     )
             if profile is not None:
                 profile.commits["sizing"] = dict(sizing_summary)
-            if not bool(sizing_summary.get("ok")) or int(
-                sizing_summary.get("accepted_count", 0)
-            ) != len(resizes):
-                return {
-                    "status": "resize_rejected",
-                    "sizing": dict(sizing_summary),
-                    "buffer": {"status": "skipped"},
-                    "refresh": {"status": "skipped"},
-                }
+            if not _sizing_write_complete(sizing_summary, len(resizes)):
+                return _repair_rejection(
+                    raw_db, "resize_rejected", sizing_summary, {"status": "skipped"},
+                    mutated=_write_mutated(sizing_summary), refresh=refresh,
+                )
 
         buffer_summary = {"status": "skipped", "accepted_count": 0}
         if actions:
@@ -414,16 +485,9 @@ class PlaceIOFunction:
                 finalize_buffer_commit_summary,
             )
 
-            from .buffer_session import action_digest
-
             with measure_phase(profile, "native_buffer_commit_ms"):
                 raw_buffer_summary = dict(
-                    PlaceIOFunction.apply_buffer_actions(
-                        raw_db,
-                        actions,
-                        action_digest(actions),
-                    )
-                    or {}
+                    PlaceIOFunction.apply_buffer_actions(raw_db, actions, digest) or {}
                 )
             buffer_summary, buffer_complete = finalize_buffer_commit_summary(
                 raw_buffer_summary,
@@ -432,12 +496,18 @@ class PlaceIOFunction:
             if profile is not None:
                 profile.commits["buffer"] = buffer_summary
             if not buffer_complete:
-                return {
-                    "status": "buffer_rejected",
-                    "sizing": dict(sizing_summary),
-                    "buffer": buffer_summary,
-                    "refresh": {"status": "skipped"},
-                }
+                buffer_mutated = _write_mutated(buffer_summary)
+                revert = None
+                # A partial insertion can change node IDs under the saved resizes.
+                if originals and not buffer_mutated:
+                    revert = _revert_repair_sizing(raw_db, originals, was_dirty)
+                    mutated = revert["status"] != "reverted"
+                else:
+                    mutated = buffer_mutated or bool(resizes)
+                return _repair_rejection(
+                    raw_db, "buffer_rejected", sizing_summary, buffer_summary,
+                    mutated=mutated, refresh=refresh, revert=revert,
+                )
 
         refresh_summary = {"status": "skipped"}
         if refresh:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 import torch
-from dreamplace.ops.placeio_ecc.hold_schema import HoldContext, HoldLaunch, HoldTimingData
+from dreamplace.ops.placeio_eccdb.hold_schema import HoldContext, HoldLaunch, HoldTimingData
 from dreamplace.ops.timing_propagation.early_propagation import EarlyPropagation, _cell_lanes
 
 

@@ -60,7 +60,7 @@ def validate_fast_egr_params(params):
     )
     if fast_egr_active and as_bool(getattr(params, "macro_only", 0), False):
         logging.warning(
-            "FastEGR uses static IDB macro obstacles; "
+            "FastEGR uses static macro obstacles; "
             "macro_only=1 moves macros without refreshing static supply."
         )
 
@@ -79,8 +79,9 @@ def invalidate_fast_egr_state(placedb):
 
 def _ensure_ecc_engine(params):
     engine = str(getattr(params, "place_io_engine", "ecc") or "ecc").strip().lower()
-    if engine != "ecc":
-        raise RuntimeError(f"FastEGR requires place_io_engine='ecc', got {engine!r}")
+    if engine not in ("ecc", "eccdb"):
+        raise RuntimeError(f"FastEGR requires an ECC placement backend, got {engine!r}")
+    return engine
 
 
 def _coordinate_transform(params):
@@ -91,27 +92,25 @@ def _coordinate_transform(params):
 
 
 def _load_ecc_py():
-    for mod_name in ("ecc_py", "ecc_tools_bin.ecc_py"):
-        mod = sys.modules.get(mod_name)
-        if mod is not None and hasattr(mod, "FastEgrSession"):
-            return mod
-    try:
-        import ecc_tools_bin.ecc_py as ecc_mod
-
-        if hasattr(ecc_mod, "FastEgrSession"):
-            return ecc_mod
-    except ImportError:
-        pass
-    import ecc_py as ecc_mod
-
+    # Importing the same native extension under two names double-registers
+    # its process-global state and can abort the interpreter on shutdown.
+    ecc_mod = sys.modules.get("ecc_tools_bin.ecc_py") or sys.modules.get("ecc_py")
+    if ecc_mod is None:
+        try:
+            import ecc_tools_bin.ecc_py as ecc_mod
+        except ModuleNotFoundError as exc:
+            if exc.name not in {"ecc_tools_bin", "ecc_tools_bin.ecc_py"}:
+                raise
+            import ecc_py as ecc_mod
+    if not hasattr(ecc_mod, "FastEgrSession"):
+        raise ImportError("The active ECC binding does not provide FastEgrSession")
     return ecc_mod
 
 
 def _get_session(params, placedb, grid, *, bbox, inflation=False):
-    _ensure_ecc_engine(params)
+    engine = _ensure_ecc_engine(params)
     config = dict(
         uniform_mode=True,
-        build_netlist_from_idb=False,
         bottom_routing_layer=str(
             getattr(params, "fast_egr_bottom_routing_layer", "")
             or getattr(params, "gpugr_bottom_routing_layer", "")
@@ -142,9 +141,15 @@ def _get_session(params, placedb, grid, *, bbox, inflation=False):
     if previous_key == key and previous_grid == grid:
         return getattr(placedb, slot), previous_grid
 
-    session = _load_ecc_py().FastEgrSession(
-        config_dict=dict(config, nx=grid[0], ny=grid[1])
-    )
+    options = dict(config, nx=grid[0], ny=grid[1])
+    factory = getattr(getattr(placedb, "rawdb", None), "create_fast_egr_session", None)
+    if callable(factory):
+        session = factory(options)
+    elif engine == "eccdb":
+        raise RuntimeError("EccDB FastEGR requires a live placement session")
+    else:
+        options["build_netlist_from_idb"] = False
+        session = _load_ecc_py().FastEgrSession(config_dict=options)
     if not inflation:
         placedb.__dict__.pop("_fast_egr_node_size_sig", None)
         placedb.__dict__.pop("_fast_egr_last_pos", None)

@@ -1,13 +1,16 @@
 from copy import deepcopy
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from dreamplace.ops.placeio_common.backend_contract import ecc_backend_caps
 from dreamplace.ops.placeio_ecc.buffer_session import (
     BufferOverlay,
     PlaceIOBufferSession,
     action_digest,
 )
 from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+from dreamplace.ops.placeio_eccdb.place_io import ColumnarPlaceTable, EccdbPlaceIOBackend
 from dreamplace.ops.rebuffer import rebuffer_cpp
 
 
@@ -517,23 +520,66 @@ def test_remove_unknown_session_buffer_is_rejected():
     assert overlay.summary()["action_count"] == 0
 
 
+def _eccdb_backend():
+    raw = EccdbPlaceIOBackend.__new__(EccdbPlaceIOBackend)
+    raw.database = SimpleNamespace(revision=0)
+    raw.session = Mock()
+    raw.timing_enabled = True
+    raw.backend_caps = ecc_backend_caps(timing=True, backend="eccdb")
+    raw.refresh_generation = 0
+    timing = SimpleNamespace(
+        timing_schema_version=2, inst_main_id=[0], inst_libcell_offset=[0],
+        main_id_2_cell_id_start=[0, 2], flat_libcell_names=["X1", "X2"],
+    )
+    geometry = SimpleNamespace(node_names=["u"], net_names=["net0"], pin_names=[])
+    raw.pydb = ColumnarPlaceTable(geometry, timing, raw)
+    return raw
+
+
+@pytest.mark.parametrize("insert", [False, True])
+def test_commit_counts_only_buffer_inserts_after_sizing(monkeypatch, insert):
+    raw = _eccdb_backend()
+    raw.session.apply_sizing.return_value = 1
+    raw.buffer_actions = Mock(return_value=[
+        {"instance_name": "buf", "net_name": "downstream", "sink_pins": ["u/a"]}
+    ])
+    raw.session.apply_buffer_actions.return_value = 1
+    monkeypatch.setattr(
+        "dreamplace.ops.placeio_ecc.timing_carrier.refresh_python_timing_carrier",
+        lambda db: (db.pydb, {"status": "ok"}),
+    )
+    session = PlaceIOBufferSession(raw, timing_model=SimpleNamespace(sparse_timing_view=True))
+    session.begin()
+    actions = [dict(
+        action_kind="resize_cell", net_name="net0", instance_name="u", node_id=0,
+        target_cell_index=1, target_master_name="X2",
+    )]
+    if insert:
+        actions.append(_action("net0", 100, 200))
+    session.apply(actions)
+    result = session.commit()
+
+    assert result["status"] == "committed"
+    assert result["inserted_count"] == int(insert)
+    assert result["accepted_count"] == len(actions)
+
+
 def test_remove_base_buffers_commits_native_removal_batch(monkeypatch):
-    raw_db = _raw_db()
+    raw_db = _eccdb_backend()
+    raw_db.session.remove_buffer_actions.return_value = 2
     base = raw_db.pydb
     new_pydb = FakePydb()
     commit_calls = []
     refresh_calls = []
 
-    def fake_apply(_raw_db, actions, digest):
+    def record_apply(actions, digest):
+        summary = ColumnarPlaceTable.apply_buffer_actions(base, actions, digest)
+        assert summary["accepted_count"] == 0 and summary["removed_count"] == len(actions)
+        assert summary["topology_mutated"] and summary["requires_refresh"]
         commit_calls.append((list(actions), digest))
-        return {
-            "status": "accepted",
-            "action_count": len(actions),
-            "accepted_count": len(actions),
-            "removed_count": len(actions),
-            "rejected_count": 0,
-            "failed_count": 0,
-        }
+        return summary
+
+    monkeypatch.setattr(base, "apply_buffer_actions", record_apply)
 
     def fake_refresh(_raw_db):
         refresh_calls.append(True)
@@ -541,7 +587,6 @@ def test_remove_base_buffers_commits_native_removal_batch(monkeypatch):
         _raw_db.refresh_generation += 1
         return new_pydb, {"status": "ok", "generation": 1}
 
-    monkeypatch.setattr(PlaceIOFunction, "apply_buffer_actions", staticmethod(fake_apply))
     monkeypatch.setattr(
         "dreamplace.ops.placeio_ecc.timing_carrier.refresh_python_timing_carrier", fake_refresh
     )
@@ -556,9 +601,14 @@ def test_remove_base_buffers_commits_native_removal_batch(monkeypatch):
 
     committed = session.commit()
 
-    assert committed["status"] == "committed"
+    raw_db.session.remove_buffer_actions.assert_called_once_with(["buffer_coord0", "buffer_coord1"])
+    assert session.state == committed["status"] == "committed"
+    assert committed["accepted_count"] == 2
+    assert committed["requested_action_count"] == committed["accepted_action_count"] == 2
+    assert committed["resized_count"] == 0
     assert committed["removed_count"] == 2
     assert committed["inserted_count"] == 0
+    assert raw_db.backend_caps.supports_buffer_commit
     assert len(commit_calls) == 1
     assert commit_calls[0][0] == [
         {"action_kind": "buffer_remove", "instance_name": "buffer_coord0", "net_name": "net0"},
@@ -568,6 +618,75 @@ def test_remove_base_buffers_commits_native_removal_batch(monkeypatch):
     assert refresh_calls == [True]
     assert raw_db.pydb is new_pydb
     assert raw_db.pydb is not base
+
+
+@pytest.mark.parametrize("failure", ["zero", "clean_error", "dirty_error"])
+@pytest.mark.parametrize("kind", ["resize_cell", "buffer_insert", "buffer_remove"])
+def test_commit_propagates_native_write_failure(kind, failure):
+    mutated = failure == "dirty_error"
+    raw = _eccdb_backend()
+    session = PlaceIOBufferSession(raw, timing_model=SimpleNamespace(sparse_timing_view=True))
+    session.begin()
+    if kind == "resize_cell":
+        session.apply([dict(
+            action_kind=kind, net_name="net0", instance_name="u", node_id=0,
+            target_cell_index=1, target_master_name="X2",
+        )])
+        write = raw.session.apply_sizing
+    elif kind == "buffer_insert":
+        session.apply([_action("net0", 100, 200)])
+        raw.buffer_actions = Mock(return_value=[
+            {"instance_name": "buf", "net_name": "downstream", "sink_pins": ["u/a"]}
+        ])
+        write = raw.session.apply_buffer_actions
+    else:
+        session.remove_base_buffers(["buf"])
+        write = raw.session.remove_buffer_actions
+
+    def fail(*args):
+        if mutated:
+            raw.database.revision += 1
+        raise RuntimeError("native write failed")
+
+    if failure == "zero":
+        write.return_value = 0
+    else:
+        write.side_effect = fail
+    digest = action_digest(session.overlay.base_removals or session.export_actions())
+    result = session.commit()
+
+    write.assert_called_once()
+    assert session.state == "commit_failed"
+    assert result["status"] == ("failed" if mutated else "rejected")
+    assert result["native_db_mutated"] is result["topology_mutated"] is mutated
+    assert result["requires_refresh"] is result["refresh_required"] is mutated
+    assert result["failed_count"] == int(mutated)
+    assert result["action_digest"] == digest
+    if failure != "zero":
+        assert result.get("sizing", result)["message"] == "native write failed"
+
+
+@pytest.mark.parametrize("summary", [
+    {"removed_count": 0},
+    {"removed_count": 1},
+    {"removed_count": 2, "ok": False},
+    {"removed_count": 2, "failed_count": 1},
+    {"removed_count": 2, "rejected_count": 1},
+])
+def test_incomplete_removal_cannot_report_accepted(monkeypatch, summary):
+    session = PlaceIOBufferSession(_raw_db())
+    session.begin()
+    session.remove_base_buffers(["b0", "b1"])
+    monkeypatch.setattr(PlaceIOFunction, "apply_buffer_actions", Mock(return_value={
+        "status": "accepted", "accepted_count": 0, **summary,
+    }))
+
+    result = session.commit()
+
+    assert session.state == "commit_failed"
+    mutated = bool(summary["removed_count"])
+    assert result["status"] == ("failed" if mutated else "rejected")
+    assert result["native_db_mutated"] is result["requires_refresh"] is mutated
 
 
 def test_mixed_base_removal_and_insert_commit_is_rejected():
@@ -587,7 +706,12 @@ def test_refresh_failure_does_not_repeat_the_completed_native_commit(monkeypatch
 
     def apply(raw, actions, digest):
         calls.append(list(actions))
-        return {"status": "accepted", "action_count": len(actions), "accepted_count": len(actions)}
+        return {
+            "ok": True,
+            "status": "accepted",
+            "action_count": len(actions),
+            "accepted_count": len(actions),
+        }
 
     def failed_refresh(raw):
         raise ValueError("unmapped timing identity")
@@ -605,7 +729,9 @@ def test_refresh_failure_does_not_repeat_the_completed_native_commit(monkeypatch
     second = session.commit()
 
     assert first["status"] == "refresh_failed"
-    assert first["native_db_mutated"] is True
+    assert first["ok"] is False
+    assert first["native_db_mutated"] is first["topology_mutated"] is True
+    assert first["requires_refresh"] is first["refresh_required"] is True
     assert second["status"] == "already_committed"
     assert second["commit_summary"] == first
     assert len(calls) == 1
@@ -681,7 +807,7 @@ def test_commit_fails_and_skips_refresh_on_incomplete_accepted_response(monkeypa
     assert failed["status"] == "failed"
     assert failed["ok"] is False
     assert failed["native_db_mutated"] is True
-    assert failed["refresh_required"] is False
-    assert failed["requires_refresh"] is False
+    assert failed["topology_mutated"] is True
+    assert failed["refresh_required"] is failed["requires_refresh"] is True
     assert refresh_calls == []
     assert raw_db.pydb is base

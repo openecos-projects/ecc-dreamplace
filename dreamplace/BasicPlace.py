@@ -259,10 +259,11 @@ class PlaceDataCollection(object):
     """
 
     def _initialize_buffering_database_handles(self, placedb):
-        pydb = getattr(placedb, "pydb", None)
-        self.pydb = pydb
-        self.buffering_metadata = pydb if pydb is not None else placedb
-        self.dbu = int(getattr(placedb, "dbu", getattr(pydb, "dbu", 1000)) or 1000)
+        from dreamplace.macroPlaceDB import MacroPlaceDB
+
+        self.buffering_metadata = MacroPlaceDB.buffering_metadata(placedb)
+        self.pydb = self.buffering_metadata if self.buffering_metadata is not placedb else None
+        self.dbu = int(getattr(placedb, "dbu", getattr(self.buffering_metadata, "dbu", 1000)) or 1000)
         self.buffer_main_type_index = int(getattr(placedb, "buffer_main_type_index", -1))
         self.buffer_main_type_status = str(getattr(placedb, "buffer_main_type_status", "unsupported"))
         if self.buffering_metadata is not None:
@@ -609,7 +610,7 @@ class PlaceDataCollection(object):
             )
 
             if params.with_sta:
-                from dreamplace.ops.placeio_ecc.timing_generation import timing_generation_lease
+                from dreamplace.ops.placeio_eccdb.timing_generation import timing_generation_lease
 
                 self.timing_model_lease = timing_generation_lease(placedb)
                 self.sparse_timing_view = getattr(placedb, "sparse_timing_view", None)
@@ -685,7 +686,7 @@ class PlaceDataCollection(object):
                 self.start_points = torch.from_numpy(
                     placedb.start_points).to(device)
                 self.end_points = torch.from_numpy(placedb.end_points).to(device)
-                from dreamplace.ops.placeio_ecc.timing_schema import QUALIFICATION_FIELDS
+                from dreamplace.ops.placeio_eccdb.timing_schema import QUALIFICATION_FIELDS
                 for name in QUALIFICATION_FIELDS:
                     values = getattr(placedb, name, None)
                     if values is not None:

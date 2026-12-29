@@ -29,7 +29,7 @@ import resource
 from pathlib import Path
 from dreamplace.flows.gp.continuation import capture_warm_schedule_state
 from dreamplace.flows.gp.continuation import MidplaceSchedule
-from dreamplace.flows.baselines.repair_buffering import run_repair_buffering_stage
+from dreamplace.flows.baselines.repair_buffering import _rebuild_placement, run_repair_buffering_stage
 from dreamplace.ops.placeio_ecc.repair_profile import RepairProfile
 from dreamplace.ops.routability.gpugr_context import write_back_movable_lpos
 
@@ -87,7 +87,7 @@ class MidplaceConfig:
             raise ValueError("midplace combined mode requires explicit timing_enable")
         if resolve_flag(params, "repair_buffering_enable"):
             raise ValueError("midplace and terminal repair triggers are mutually exclusive")
-        if not params.with_sta or str(params.place_io_engine) != "ecc":
+        if not params.with_sta or str(params.place_io_engine) not in ("ecc", "eccdb"):
             raise ValueError("midplace requires Python timing with the ECC placeio backend")
         if not params.global_place_flag or params.macro_place_flag:
             raise ValueError("midplace requires cell global placement")
@@ -808,6 +808,7 @@ class MidplaceRepairSession:
         repair_mode = mode_override or self.config.mode
         self.record.update(
             status="repair_executing",
+            runtime_reused=False,
             request=request.as_dict(),
             trigger_progress=request.crossing.completed_effective_steps / max(1, self.total_steps),
             trigger_effective_step=request.crossing.completed_effective_steps,
@@ -892,12 +893,29 @@ class MidplaceRepairSession:
         resized = int(design.get("resized_count", 0) or 0)
         timing = stage["stages"].get("repair_timing")
         if timing is not None:
-            inserted += int(timing.get("verified_kept_count", 0) or 0)
+            inserted += int(timing.get("verified_kept_buffer_count", 0) or 0)
+            resized += int(timing.get("verified_kept_resize_count", 0) or 0)
         mutation = (
             "resize+insert"
             if inserted and resized
             else ("insert" if inserted else "resize-only" if resized else "noop")
         )
+        same_carrier = (
+            id(placedb.rawdb.pydb) == self.record["pre_pydb_identity"]
+            and int(placedb.rawdb.refresh_generation)
+            == int(self.record["pre_counts"]["refresh_generation"])
+        )
+        inplace = (design.get("rebuild") or {}).get("status") == "skipped_inplace_sizing"
+        can_reuse_runtime = (
+            mutation == "resize-only" and can_inplace_size and inplace and same_carrier
+        )
+        # A rolled-back commit or pre-plan sizing refresh can replace the
+        # timing carrier even when there are no net changes to the design.
+        if not same_carrier and (mutation == "noop" or inplace):
+            rebuilt = (timing or {}).get("rebuild") or (not inplace and design.get("rebuild"))
+            if not rebuilt or getattr(placedb, "pydb", None) is not placedb.rawdb.pydb:
+                with self.profile.measure("placedb_rebuild_ms"):
+                    self.record["carrier_rebuild"] = _rebuild_placement(placedb, placedb.rawdb)
         self.record.update(
             mutation_kind=mutation,
             repair_inserted_count=inserted,
@@ -973,7 +991,7 @@ class MidplaceRepairSession:
                     "resized_count": resized,
                 },
             )
-        if mutation == "noop":
+        if mutation == "noop" and same_carrier:
             if consume_inflation_window:
                 self.record["s5b1_inflation_state"] = self.schedule.restore(
                     getattr(placer, "inflation_s5b1", None),
@@ -986,7 +1004,7 @@ class MidplaceRepairSession:
                 self.write()
                 raise MidplaceBoundedStop()
             return
-        if mutation == "resize-only" and can_inplace_size:
+        if can_reuse_runtime:
             with self.profile.measure("inplace_runtime_sizing_sync_ms"):
                 runtime_sync = _sync_size_only_runtime(
                     placer, model, params, placedb, design
@@ -1062,8 +1080,8 @@ class MidplaceRepairSession:
         self.record["failure_native_state"] = {
             "pydb_identity": id(raw.pydb),
             "refresh_generation": int(raw.refresh_generation),
-            "native_mutation_epoch": int(raw.pydb.native_mutation_epoch),
-            "native_state_dirty": bool(raw.pydb.native_state_dirty),
+            "native_mutation_epoch": getattr(raw.pydb, "native_mutation_epoch", None),
+            "native_state_dirty": getattr(raw.pydb, "native_state_dirty", None),
         }
         sizing = self.profile.commits.get("sizing", {})
         buffer = self.profile.commits.get("buffer", {})

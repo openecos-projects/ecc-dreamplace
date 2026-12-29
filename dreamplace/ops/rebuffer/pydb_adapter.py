@@ -92,7 +92,13 @@ def _buffer_metadata(pydb, node_count):
     family_ids = np.asarray(list(families), dtype=np.int32).ravel()
     if family_ids.size == 0:
         return np.zeros(node_count, dtype=bool), "buffer_main_type_candidate_indices"
-    return np.isin(main, family_ids), "buffer_main_type_candidate_indices"
+    buffers = np.isin(main, family_ids)
+    # A clock-driving cell is a sink of the data tree. Traversing it as a
+    # repeater would require a driver that STA deliberately filters out.
+    boundaries = getattr(pydb, "rebuffer_clock_boundaries", ())
+    if len(boundaries):
+        buffers[boundaries] = False
+    return buffers, "buffer_main_type_candidate_indices"
 
 
 _ORIENTATION_CODES = {
@@ -166,6 +172,9 @@ def _as_libcell_info(value):
         value = value.cpu()
     if hasattr(value, "numpy"):
         value = value.numpy()
+    # ECCDB supplies reusable lazy rows, which NumPy treats as a scalar.
+    if not hasattr(value, "__getitem__") and hasattr(value, "__iter__"):
+        value = list(value)
     rows = np.asarray(value, dtype=object)
     if rows.size == 0:
         return np.empty((0, 3), dtype=np.float64)

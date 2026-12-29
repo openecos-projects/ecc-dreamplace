@@ -16,6 +16,7 @@ class CurrentTimingGraph:
     model: object
     payload: dict
     key: tuple
+    resized_cells: tuple = ()
 
 
 class PersistentGraphBridge:
@@ -321,11 +322,14 @@ def evaluate_current_overlay(owner, base_pydb, overlay):
             **runtime.model.baseline.as_dict(),
         }
 
-    # A checkpointed repair candidate normally contains one active action, but
-    # a same-net chain may contain several active buffers. Keep one native
-    # graph/RC/timing owner across both cases; cross-net parent deltas retain
-    # their separate one-new-net path below.
-    persistent = getattr(owner, "_persistent_timing_runtime", None)
+    # Both the persistent runtime and IncrementalTimingState propagate only
+    # physical pins. Sparse states need a full forward on the remapped carrier.
+    previous_owner = owner if runtime is None else runtime.model
+    sparse = (
+        getattr(owner, "sparse_timing_view", None) is not None
+        or getattr(previous_owner, "sparse_timing_view", None) is not None
+    )
+    persistent = None if sparse else getattr(owner, "_persistent_timing_runtime", None)
     if persistent is not None and runtime is not None and len(overlay.actions) > 1:
         persistent_statistics["delta_attempts"] += 1
         parent_key = action_digest(list(overlay.actions[:-1]))
@@ -467,6 +471,25 @@ def evaluate_current_overlay(owner, base_pydb, overlay):
             )
         exported = time.perf_counter()
         previous_pydb = None if runtime is None else runtime.model.pydb
+        resized_cells = ()
+        if sparse:
+            # The topology exporter only applies buffer splits. Replay resizes
+            # on its private physical rows, leaving the base database untouched.
+            physical = payload["physical"]
+            resized_cells = tuple(
+                (action["instance_name"], action["target_cell_index"])
+                for action in overlay.actions
+                if action.get("action_kind") == "resize_cell"
+            )
+            for name, cell in resized_cells:
+                node = physical["node_name2id_map"][name]
+                physical["node_master_names"][node] = base_pydb.flat_libcell_names[cell]
+                physical["node_size_x"][node] = base_pydb.flat_libcell_width[cell]
+                physical["node_size_y"][node] = base_pydb.flat_libcell_height[cell]
+            # Incremental reconstruction reuses the previous Liberty arc IDs
+            # for existing instances, so changing masters needs a fresh rebuild.
+            if runtime is not None and runtime.resized_cells != resized_cells:
+                previous_pydb = None
         if previous_pydb is not None and (
             not hasattr(previous_pydb, "node_names")
             or bool(getattr(previous_pydb, "_compact_timing_graph", False))
@@ -497,13 +520,16 @@ def evaluate_current_overlay(owner, base_pydb, overlay):
         carrier_stats[carrier_mode] = int(carrier_stats.get(carrier_mode, 0)) + 1
         carrier_stats["last_mode"] = carrier_mode
         rebuilt = time.perf_counter()
-        previous_timing_owner = None
-        if (
-            runtime is not None
-            and hasattr(runtime.model, "loads")
-            and not bool(getattr(runtime.model.pydb, "_compact_timing_graph", False))
+        sparse = sparse or getattr(carrier, "sparse_timing_view", None) is not None
+        incremental_state = None
+        if not sparse and (
+            runtime is None
+            or (
+                hasattr(previous_owner, "loads")
+                and not getattr(previous_owner.pydb, "_compact_timing_graph", False)
+            )
         ):
-            previous_timing_owner = runtime.model
+            incremental_state = IncrementalTimingState(previous_owner)
         steiner_view = (
             payload.get("steiner")
             if os.environ.get("REBUFFER_USE_OVERLAY_STEINER", "") == "1"
@@ -522,13 +548,7 @@ def evaluate_current_overlay(owner, base_pydb, overlay):
             # Steiner/RC topology already produced for this overlay.
             steiner_view=steiner_view,
             steiner_provider=owner.steiner_provider if steiner_view is None else "ecc",
-            incremental_state=(
-                None
-                if runtime is not None and previous_timing_owner is None
-                else IncrementalTimingState(
-                    owner if previous_timing_owner is None else previous_timing_owner
-                )
-            ),
+            incremental_state=incremental_state,
         )
         profile = getattr(model.model, "last_incremental_profile", {})
         model.model.last_incremental_profile = dict(profile)
@@ -538,9 +558,9 @@ def evaluate_current_overlay(owner, base_pydb, overlay):
             build_model_ms=(time.perf_counter() - rebuilt) * 1000,
             carrier_rebuild_mode=carrier_mode,
         )
-        runtime = CurrentTimingGraph(model, payload, key)
+        runtime = CurrentTimingGraph(model, payload, key, resized_cells)
         owner._overlay_runtime = runtime
-        if getattr(owner, "_persistent_timing_runtime", None) is None:
+        if not sparse and getattr(owner, "_persistent_timing_runtime", None) is None:
             from .persistent_timing import PersistentTimingRuntime
 
             owner._persistent_timing_runtime = PersistentTimingRuntime(owner, runtime)

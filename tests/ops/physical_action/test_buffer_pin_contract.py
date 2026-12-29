@@ -23,6 +23,7 @@ from dreamplace.ops.physical_action.compact_artifact import (
 from dreamplace.ops.placeio_ecc.buffer_overlay import BufferOverlay
 from dreamplace.ops.placeio_ecc.buffer_session import PlaceIOBufferSession, action_digest
 from dreamplace.ops.placeio_ecc.place_io import PlaceIOFunction
+from dreamplace.ops.placeio_eccdb.place_io import PlaceIOFunction as EccdbPlaceIOFunction
 from dreamplace.ops.rebuffer.repair_design import map_buffer_actions
 
 
@@ -231,6 +232,7 @@ def test_ecc_mutation_backend_downgrades_incomplete_accepted_summary(monkeypatch
         actions=actions,
         action_digest=_action_digest(actions),
         commit_enabled=True,
+        refresh_mode="full_rebuild",
         is_noop=False,
         committed_def_path="",
         committed_verilog_path="",
@@ -238,7 +240,7 @@ def test_ecc_mutation_backend_downgrades_incomplete_accepted_summary(monkeypatch
     placedb = SimpleNamespace(rawdb=SimpleNamespace(timing_enabled=True))
     backend = ECCBufferMutationBackend(placedb, {"backend": "ecc"})
     monkeypatch.setattr(
-        PlaceIOFunction,
+        EccdbPlaceIOFunction,
         "apply_buffer_actions",
         staticmethod(
             lambda _db, _actions, _digest: {
@@ -422,6 +424,7 @@ def test_ecc_mutation_backend_rejects_batch_size_mismatch_without_writing_def_or
         actions=actions,
         action_digest=_action_digest(actions),
         commit_enabled=True,
+        refresh_mode="full_rebuild",
         is_noop=False,
         committed_def_path="/tmp/should_not_write.def",
         committed_verilog_path="/tmp/should_not_write.v",
@@ -441,7 +444,7 @@ def test_ecc_mutation_backend_rejects_batch_size_mismatch_without_writing_def_or
         lambda _placedb, path: def_calls.append(path),
     )
     monkeypatch.setattr(
-        PlaceIOFunction,
+        EccdbPlaceIOFunction,
         "apply_buffer_actions",
         staticmethod(
             lambda _db, _actions, _digest: {
@@ -463,7 +466,7 @@ def test_ecc_mutation_backend_rejects_batch_size_mismatch_without_writing_def_or
     assert verilog_calls == []
 
 
-def test_apply_repair_design_rejects_incomplete_accepted_buffer_commit_and_skips_refresh(
+def test_apply_repair_design_rejects_incomplete_accepted_buffer_commit_and_recovers(
     monkeypatch,
 ):
     import dreamplace.ops.placeio_ecc.timing_carrier as timing_carrier
@@ -508,8 +511,10 @@ def test_apply_repair_design_rejects_incomplete_accepted_buffer_commit_and_skips
     assert result["buffer"]["status"] == "failed"
     assert result["buffer"]["ok"] is False
     assert result["buffer"]["refresh_required"] is False
-    assert result["refresh"] == {"status": "skipped"}
-    assert refresh_calls == []
+    assert result["native_db_mutated"] is result["topology_mutated"] is True
+    assert result["refresh"] == {"status": "ok"}
+    assert result["requires_refresh"] is False
+    assert refresh_calls == [True]
 
 
 def test_resolve_buffer_libpin_indices_rejects_conflicts_and_contradictions():
